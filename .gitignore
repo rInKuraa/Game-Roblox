@@ -1,0 +1,11 @@
+# Roblox Studio files
+*.rbxl
+*.rbxlx
+*.rbxl.lock
+
+# Wally packages
+Packages/
+ServerPackages/
+
+# Rojo sourcemap
+sourcemap.json
