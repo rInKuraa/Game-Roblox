@@ -1043,60 +1043,49 @@ local function buildTrack(parent: Folder)
 		)
 	end
 
-	-- Penanda lintasan & gerbang penunjuk garis start / finis
+	-- Gerbang penunjuk garis finis bersama 100m & 400m (start 100m cukup ditandai garis putih lantai lintasan)
 	local northEdgeZ = center.Z - outerRadius - 2.2
 	local southEdgeZ = center.Z - innerRadius + 2.2
-	for _, gantry in
-		{
-			{
-				name = "Start400Finish",
-				x = center.X + halfStraight,
-				text = "100m START",
-				color = Palette.Cyan,
-			},
-			{
-				name = "Finish100m",
-				x = center.X - halfStraight,
-				text = "100m & 400m FINISH  ·  400m START",
-				color = Palette.Green,
-			},
-		}
-	do
-		groundBox(
-			trackFolder,
-			gantry.name .. "_PostOuter",
-			gantry.x,
-			Elevation.TrackDeckTopY,
-			northEdgeZ,
-			1.4,
-			11,
-			1.4,
-			Palette.Dark,
-			nil
-		)
-		groundBox(
-			trackFolder,
-			gantry.name .. "_PostInner",
-			gantry.x,
-			Elevation.TrackDeckTopY,
-			southEdgeZ,
-			1.4,
-			11,
-			1.4,
-			Palette.Dark,
-			nil
-		)
-		createSign(
-			trackFolder,
-			gantry.name .. "_Beam",
-			Vector3.new(gantry.x, Elevation.TrackDeckTopY + 11.4, center.Z - straightOffset),
-			Vector3.new(1, 0, 0),
-			Vector3.new(bandWidth + 6, 2.2, 1.2),
-			gantry.text,
-			Palette.Darker,
-			gantry.color
-		)
-	end
+	local finishGantry = {
+		name = "Finish100m",
+		x = center.X - halfStraight,
+		text = "100m & 400m FINISH  ·  400m START",
+		color = Palette.Green,
+	}
+	groundBox(
+		trackFolder,
+		finishGantry.name .. "_PostOuter",
+		finishGantry.x,
+		Elevation.TrackDeckTopY,
+		northEdgeZ,
+		1.4,
+		11,
+		1.4,
+		Palette.Dark,
+		nil
+	)
+	groundBox(
+		trackFolder,
+		finishGantry.name .. "_PostInner",
+		finishGantry.x,
+		Elevation.TrackDeckTopY,
+		southEdgeZ,
+		1.4,
+		11,
+		1.4,
+		Palette.Dark,
+		nil
+	)
+	createSign(
+		trackFolder,
+		finishGantry.name .. "_Beam",
+		Vector3.new(finishGantry.x, Elevation.TrackDeckTopY + 11.4, center.Z - straightOffset),
+		Vector3.new(1, 0, 0),
+		Vector3.new(bandWidth + 6, 2.2, 1.2),
+		finishGantry.text,
+		Palette.Darker,
+		finishGantry.color
+	)
 
 	-- Tribun 3 tingkat di luar lintasan lurus
 	local bleacherFolder = newFolder(trackFolder, "Bleachers")

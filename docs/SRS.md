@@ -61,16 +61,17 @@
   3. Jika `Energy < 50` atau `Fatigue > 50` → **`Lelah`** (`ConditionMod = 0.90`, `StartRaceStaminaRatio = 0.85`, `LacticRateMult = 1.20`, `BaseInjuryProb = 0.06`).
   4. Jika `Energy >= 75` dan `Fatigue <= 25` → **`SangatBaik`** (`ConditionMod = 1.05`, `StartRaceStaminaRatio = 1.00`, `LacticRateMult = 0.95`, `BaseInjuryProb = 0.005`).
   5. Selain itu → **`CukupBaik`** (`ConditionMod = 1.00`, `StartRaceStaminaRatio = 1.00`, `LacticRateMult = 1.00`, `BaseInjuryProb = 0.015`).
-- **`FR-COND-03` (Dampak Pasca-Lomba):**
+- **`FR-COND-03` (Dampak Pasca-Lomba & Anti-Exploit Disconnect):**
   - 100m Sprint: `Energy -= 14`, `Fatigue += 12`, `Fitness += 0.6`, `InjuryRisk += 4` (ditambah `+12` jika pernah mengalami `Tie-Up`).
   - 400m Satu Putaran: `Energy -= 24`, `Fatigue += 22`, `Fitness += 1.2`, `InjuryRisk += 8` (ditambah `+18` jika pernah mengalami `Tie-Up`).
   - Uji peluang cedera pasca-lomba: `FinalInjuryProb = math.clamp(BaseInjuryProb + (InjuryRisk / 100) * 0.25 + (DidTieUp and 0.12 or 0) - (Fitness / 100) * 0.08, 0, 0.75)`. Jika `math.random() < FinalInjuryProb`, server menetapkan `ActiveInjury = { injuryId = "HamstringStrain", severity = 1, remainingSec = 30 }` *(nilai `remainingSec` adalah sisa durasi perawatan aktif subsidi di klinik dan tidak berkurang secara pasif)*.
+  - **Penegakan Disconnect & DNF/AFK:** Biaya kondisi & uji peluang cedera pasca-lomba tetap diterapkan sekali pakai (`conditionAppliedUserSet`) kepada peserta yang **DNF / AFK** maupun yang **terputus (*disconnect*) saat lomba sudah berada di fase `Running`** (diterapkan sebelum profil disimpan/dilepas saat keluar).
 - **`FR-COND-04` (Efek `Hunger` Rendah):** Jika `Hunger < 25`, efisiensi perolehan latihan dikalikan `0.92` (`-8%`). `Hunger = 0` tidak membunuh karakter dan tidak memblokir pendaftaran lomba.
-- **`FR-COND-05` (Aksi Pemulihan Aktif & Anti-Softlock):**
-  - `DormRest`: Validasi jarak pemain ke kasur `DormZone` (`<= 14 studs`), durasi *channel* `12 detik`, biaya `0 Cash` → `Energy += 35`, `Fatigue -= 30`, `CharacterClock += 21600s`.
-  - `GymRecovery`: Validasi jarak ke area *stretching* `MedicalZone`, durasi `15 detik`, biaya `0 Cash` → `Fatigue -= 20`, `InjuryRisk -= 15`, `Fitness += 0.5`.
-  - `MedicalTreatment_Paid`: Biaya `60 Cash` → langsung menghapus `ActiveInjury = nil`, `InjuryRisk = 0`, `Fatigue -= 15`.
-  - `MedicalTreatment_FreeSubsidy`: Biaya `0 Cash`, durasi perawatan aktif `30 detik` di ranjang klinik `MedicalZone` → menghapus `ActiveInjury = nil`, `InjuryRisk = 0`. Wajib selalu tersedia agar pemain tanpa `Cash` tidak pernah terblokir.
+- **`FR-COND-05` (Aksi Pemulihan Aktif, Relevansi, Cooldown & Anti-Softlock):**
+  - `DormRest`: Validasi jarak pemain ke kasur `DormZone` (`<= 14 studs`), durasi *channel* `12 detik`, biaya `0 Cash`, syarat relevansi `Energy < 95` atau `Fatigue > 5` (ditolak `AlreadyRested` jika sudah bugar), dan *cooldown* `60 detik` → `Energy += 35`, `Fatigue -= 30`, `CharacterClock += 21600s`.
+  - `GymRecovery`: Validasi jarak ke area *stretching* `MedicalZone` (`<= 14 studs`), durasi `15 detik`, biaya `0 Cash`, syarat relevansi `Fatigue > 5` atau `InjuryRisk > 0` (ditolak `NoRecoveryNeeded` jika tidak diperlukan), dan *cooldown* `45 detik` → `Fatigue -= 20`, `InjuryRisk -= 15`, `Fitness += 0.5`.
+  - `MedicalTreatment_Paid`: Biaya `60 Cash`, durasi `2 detik`, *cooldown* `0 detik`, relevan jika `ActiveInjury ~= nil` atau `InjuryRisk > 0` atau `Fatigue > 0` → langsung menghapus `ActiveInjury = nil`, `InjuryRisk = 0`, `Fatigue -= 15`.
+  - `MedicalTreatment_FreeSubsidy`: Biaya `0 Cash`, durasi perawatan aktif `30 detik` di ranjang klinik `MedicalZone`, *cooldown* `0 detik`, relevan jika `ActiveInjury ~= nil` atau `InjuryRisk > 0` → menghapus `ActiveInjury = nil`, `InjuryRisk = 0`. Wajib selalu tersedia agar pemain tanpa `Cash` tidak pernah terblokir.
 
 ---
 
@@ -79,8 +80,12 @@
 - **`FR-TRN-01` (Otorisasi & Token Sesi):**
   - Saat pemain meminta latihan atribut `X` di stasiun `TrainingZone`, server memeriksa: (a) jarak pemain `<= 14 studs` dari stasiun, (b) `ActiveInjury == nil`, (c) `Energy >= 12`, (d) `Cash >= 25`, dan (e) tidak sedang di sesi/lomba lain.
   - Server langsung memotong `25 Cash` secara atomik (dicatat di `TransactionLog`) dan membuat `TrainingSessionToken` dengan `sessionId`, `attribute`, `startTime = os.clock()`, serta `minDurationSec` (`15s`) dan `maxDurationSec` (`45s`).
-- **`FR-TRN-02` (Validasi Skor Anti-Cheat):**
-  - Saat klien mengirim hasil `RawScore`, server menolak jika `sessionId` tidak valid, durasi nyata `< minDurationSec`, atau `RawScore` di luar `[0, 1000]`.
+- **`FR-TRN-02` (Validasi Skor & Cross-Check Telemetri Anti-Cheat):**
+  - Saat klien mengirim `SubmitTrainingResult({ sessionId, rawScore, telemetry })`, server menolak jika `sessionId` tidak valid/kedaluwarsa, durasi nyata `< minDurationSec` (`15s`) atau `> maxDurationSec + 2s` (`47s`), atau `RawScore` di luar `[0, 1000]`.
+  - **Validasi Silang Telemetri Input (`TrainingTelemetrySummary`):** Server memeriksa konsistensi `{ inputCount, hitCount, missCount, activeDurationSec, maxCombo }` terhadap `telemetryBounds` masing-masing drill di `TrainingConfig`:
+    1. Seluruh nilai non-negatif valid (`inputCount`, `hitCount`, `missCount`, `maxCombo` integer; `maxCombo <= hitCount`).
+    2. **Toleransi Jeda Dialog Batal:** `activeDurationSec >= minActiveDurationSec` (`15s`), `activeDurationSec <= elapsed + 2.0s` (`TelemetryDurationGraceSec`), dan `activeDurationSec <= maxDurationSec + 2s` — memungkinkan jeda lokal saat dialog konfirmasi batal dibuka tanpa merusak validasi selama total durasi sesi tetap dalam batas.
+    3. **Kewajaran Laju Input & Skor per Hit:** `inputCount <= maxInputsPerSec * max(activeDurationSec, 1) + 6`, `hitCount + missCount <= inputCount + 2`, serta jika `RawScore > 0` wajib memenuhi `inputCount >= minInputsForAnyScore`, `hitCount > 0`, dan `RawScore <= hitCount * maxScorePerHitCap`.
   - Pemetaan `PerformanceTier`:
     - `0 – 299`: `Poor` (`TierMult = 0.50`)
     - `300 – 549`: `Average` (`TierMult = 0.85`)
@@ -102,12 +107,12 @@
 ### 5.1 Konstanta Lintasan & Frekuensi Simulasi
 - **`FR-RACE-01`:** Simulasi lomba berjalan penuh di server pada **`20 Hz` (`dt = 0.05 detik`)**. Skala spasial `1 meter = 3.5 studs` (`RunningMatchConfig.StudsPerMeter = 3.5`).
 - **`FR-RACE-02` (Geometri 100m & 400m):**
-  - **100m Sprint:** 8 jalur lurus paralel sepanjang `100m` (`350 studs`), `IsCurve(d) = false` di seluruh lintasan.
-  - **400m Satu Putaran:** 8 jalur oval (2 sektor lurus `100m` + 2 sektor tikungan `100m`), dengan *staggered start* per jalur agar jarak tempuh tepat `400m`. Fungsi `IsCurve(d)` bernilai `true` pada rentang `100m <= d < 200m` dan `300m <= d < 400m` (atau koordinat parametrik spline oval yang seragam).
+  - **100m Sprint:** 8 jalur lurus paralel sepanjang `100m` (`350 studs`) pada *Home Straight* (`X = +halfStraight → -halfStraight`), `IsGeometricallyOnCurve = false` di seluruh lintasan.
+  - **400m Satu Putaran:** 8 jalur oval arah berlawanan jarum jam (2 sektor lurus `100m` + 2 sektor tikungan busur `pi * R_lane`), dengan *staggered start* maju per jalur (`2 * pi * (lane - 1) * LaneWidthMeters` dari ujung barat *Home Straight*) agar jarak tempuh garis tengah setiap jalur tepat `400m`, seluruh 8 jalur berlari lurus bersama pada **`100m` terakhir (`300m <= d <= 400m`)** di *Home Straight*, dan finis bersama di garis finis yang sama dengan 100m (`StartFinishLine_-1`, ujung barat *Home Straight*). Evaluasi tikungan di server/AI/klien wajib memakai kurva geometris aktual per jalur via **`TrackSplineUtil.IsGeometricallyOnCurve(eventType, lane, distanceMeters)`**.
 
 ### 5.2 Persamaan Kecepatan Dasar & Kapasitas Pelari
 - **`FR-RACE-03` (MaxSpeed & Akselerasi Berbasis Atribut):**
-  - `BaseTopSpeed (m/s) = 7.40 + (Speed / 100) * 3.10 + (SprintTechnique / 100) * 0.95` *(rentang realistis `~7.7 m/s` amatir hingga `~11.45 m/s` legenda)*
+  - `BaseTopSpeed (m/s) = 8.30 + (Speed / 100) * 1.80 + (SprintTechnique / 100) * 0.60` *(rentang realistis `~8.51 m/s` amatir hingga `10.70 m/s` legenda)*
   - `EffectiveMaxSpeed = BaseTopSpeed * ConditionMod`
   - `BaseAccel (m/s^2) = 2.80 + (Strength / 100) * 2.40 + (SprintTechnique / 100) * 0.80`
   - `TransitionResponsiveness = 0.70 + (Agility / 100) * 0.60`
@@ -124,38 +129,38 @@
 ### 5.4 Persamaan Diskrit Per Tick (`dt = 0.05s`) untuk Mode `Slow`, `Run`, `Sprint`
 - **`FR-RACE-05` (Aturan Transisi & *Coupling*):**
   1. **Transisi `Run → Sprint`:**
-     - Jika `StrideMomentum >= 85` dan `not IsTiedUp`: aktifkan `SlingshotTimer = 1.5s` (`AccelMult = 1.12`, `StaminaDrainMult = 0.75`).
-     - Jika `StrideMomentum < 50` dan `not IsTiedUp`: aktifkan `OverStrideTimer = 1.5s` (`AccelMult = 0.75`, `StaminaDrainMult = 1.60`, `LacticGainMult = 1.60`).
-  2. **Transisi `Sprint → Slow` (Mendadak pada kecepatan `> 0.95 * EffectiveMaxSpeed`):**
-     - Mengaktifkan pemangkasan momentum `-25 / detik` selama berada di `Slow`.
+     - Jika `StrideMomentum >= 85`, `not IsTiedUp`, dan `slingshotCooldownTimer <= 0`: aktifkan `SlingshotTimer = 2.0s` (`AccelMult = 1.25`, `StaminaDrainMult = 0.65`), kurangi momentum sebesar `-15` (`slingshotMomentumCost = 15`), dan mulai *cooldown* `slingshotCooldownTimer = 4.0s` (`slingshotCooldownSec = 4.0`).
+     - Jika `StrideMomentum < 50` dan `not IsTiedUp`: aktifkan `OverStrideTimer = 2.4s` (`AccelMult = 0.45`, `StaminaDrainMult = 1.75`, `LacticGainMult = 2.20`).
+  2. **Transisi `→ Slow` (`HighSprintDrop` berbasis kecepatan aktual):**
+     - Jika pelari masuk mode `Slow` saat kecepatan aktual `CurrentSpeed > 0.95 * EffectiveMaxSpeed` (berlaku dari mode apa pun selama kecepatan aktual masih tinggi), aktifkan penanda `wasFromHighSprint = true` yang memangkas momentum `-25 / detik` selama berada di `Slow` (dibersihkan saat berpindah ke `Run` atau `Sprint`).
   3. **Kondisi `Tie-Up` (`IsTiedUp`):**
      - Ketika `LacticStrain >= 100`: `IsTiedUp = true`, `DidTieUp = true`, mode `Sprint` langsung ditolak dan dipaksa turun ke `Run` dengan penalti kecepatan `-30%`.
      - Status `IsTiedUp` hanya berubah menjadi `false` ketika `LacticStrain < 65` (yang hanya dapat dicapai cepat melalui mode `Slow`).
 
 - **`FR-RACE-06` (Update Variabel Per Mode pada Setiap Tick `dt`):**
   - **Mode `Slow`:**
-    - Jika `DistanceMeters <= 15` (*Drive Phase*): `TargetSpeed = 0.80 * EffectiveMaxSpeed`, `Accel = BaseAccel * 1.25`, `StrideMomentum = math.min(45, StrideMomentum + 26 * dt)`.
-    - Jika `DistanceMeters > 15`: `TargetSpeed = 0.72 * EffectiveMaxSpeed`, `Accel = BaseAccel * 0.90`, `StrideMomentum = math.max(0, StrideMomentum - (WasFromHighSprint and 25 or 10) * dt)`.
-    - `RaceStamina = math.max(0, RaceStamina - 1.2 * dt)`
+    - Jika `DistanceMeters <= 15` (*Drive Phase*): `TargetSpeed = 0.82 * EffectiveMaxSpeed`, `Accel = BaseAccel * 1.25`, `StrideMomentum = math.min(50, StrideMomentum + 32.0 * dt)` *(jika `< 50`)*.
+    - Jika `DistanceMeters > 15`: `TargetSpeed = 0.72 * EffectiveMaxSpeed`, `Accel = BaseAccel * 0.90`, `StrideMomentum = math.max(0, StrideMomentum - (WasFromHighSprint and 25.0 or 10.0) * dt)`.
+    - `RaceStamina = math.max(0, RaceStamina - 0.8 * dt)`
     - `LacticStrain = math.max(0, LacticStrain - 18.0 * dt)`
     - `CurvePenalty = 1.00` (100% stabil di tikungan).
   - **Mode `Run`:**
     - `TieUpMod = IsTiedUp and 0.70 or 1.00`
-    - `TargetSpeed = 0.88 * EffectiveMaxSpeed * TieUpMod`
+    - `TargetSpeed = 0.85 * EffectiveMaxSpeed * TieUpMod`
     - `Accel = BaseAccel * 1.00 * TransitionResponsiveness`
-    - `StrideMomentum = math.min(100, StrideMomentum + 22.0 * MomentumChargeBonus * dt)`
-    - `RaceStamina = math.max(0, RaceStamina - (4.5 * LacticResistance) * dt)`
+    - `StrideMomentum = math.min(100, StrideMomentum + 26.0 * MomentumChargeBonus * dt)`
+    - `RaceStamina = math.max(0, RaceStamina - (1.25 * LacticResistance) * dt)`
     - `LacticDelta = (LacticStrain < 60 and not IsTiedUp) and -3.0 or 0.5`
     - `LacticStrain = math.clamp(LacticStrain + LacticDelta * dt, 0, 100)`
-    - `CurvePenalty = IsCurve and (0.985 + (Agility / 100) * 0.015) or 1.00`
+    - `CurvePenalty = OnCurve and math.min(1.00, 0.985 + (Agility / 100) * 0.015 + (RunningEfficiency / 100) * 0.010) or 1.00` *(peran `RunningEfficiency` meredam penalti tikungan)*
   - **Mode `Sprint` (Hanya aktif jika `not IsTiedUp`):**
-    - `TargetSpeed = (1.00 + 0.12 * (SprintTechnique / 100)) * EffectiveMaxSpeed`
-    - Jika `RaceStamina <= 0`: `TargetSpeed *= 0.82` *(kehabisan energi murni)*.
+    - `TargetSpeed = (1.00 + 0.05 * (SprintTechnique / 100)) * EffectiveMaxSpeed`
+    - Jika `RaceStamina <= 0`: `TargetSpeed *= math.min(1.00, 0.82 + (RunningEfficiency / 100) * 0.08)` *(kehabisan energi murni, diredam `RunningEfficiency`)*.
     - `Accel = BaseAccel * 1.15 * SlingshotOrOverStrideAccelMod * TransitionResponsiveness`
-    - `RaceStamina = math.max(0, RaceStamina - (11.5 * LacticResistance * StaminaDrainMod) * dt)`
-    - `BaseLacticRate = 14.0 + 8.0 * (1 - Stamina / 100)` *(rentang `14–22 / detik`)*
+    - `RaceStamina = math.max(0, RaceStamina - (6.8 * LacticResistance * StaminaDrainMod) * dt)`
+    - `BaseLacticRate = 11.5 + 5.5 * (1 - Stamina / 100)` *(rentang `11.5–17.0 / detik`)*
     - `LacticStrain = math.clamp(LacticStrain + (BaseLacticRate * LacticResistance * ConditionLacticMult * LacticGainMod) * dt, 0, 100)`
-    - `CurvePenalty = IsCurve and (0.94 + (Agility / 100) * 0.05) or 1.00`
+    - `CurvePenalty = OnCurve and math.min(1.00, 0.94 + (Agility / 100) * 0.05 + (RunningEfficiency / 100) * 0.03) or 1.00`
     - `StrideMomentum = math.max(0, StrideMomentum - 6.0 * dt)`
 
 - **`FR-RACE-07` (Integrasi Posisi & `Chest Lean` Finis):**
@@ -168,23 +173,28 @@
     - Jika `Remaining > 0 and Remaining <= IdealMax`: tambahkan jangkauan dada efektif `+0.35m` hingga `+0.60m` (setara `0.03s–0.06s` di garis finis).
     - Jika `Remaining > 3.5` meter: `LeanStumbleTimer = 0.60s` (`-15%` kecepatan).
   - Waktu finis dihitung dengan interpolasi linear sub-tick pada saat `DistanceMeters` melewati `RaceDistance` untuk akurasi `0.001 detik` (*photo-finish*).
+- **`FR-RACE-08` (Penyelesaian Lomba, Anti-AFK, Fast-Return 3s & Leaderboard):**
+  - **Syarat Hadiah Penuh & Rekor:** Hadiah `Cash`, XP Atribut Khusus Lari, penambahan statistik karier (`racesCompleted`/`wins`), dan pembaruan `PersonalBest` hanya diberikan bila pelari manusia **finis (`didFinish == true`)** DAN memiliki **partisipasi aktif (`manualInputCount >= 1`)** selama lomba (reaksi start, ganti mode, atau `Chest Lean`). Peserta DNF/AFK mendapat `0 Cash` & `0 XP` namun tetap dikenai dampak kondisi `FR-COND-03`.
+  - **Pengembalian Cepat ~3s & Summary Lokal:** Setelah fase `Finished` dikirim bersama `returnAfterSec = 3.0`, server mengembalikan karakter ke ATDC otomatis dalam `~3.0 detik` (atau instan melalui `RequestReturnFromMatch`) dan mereset `ActivityState` ke `EverydayATDC`, sementara panel `PostMatchSummaryGui` tetap terbuka secara lokal di klien hingga pemain menutupnya manual.
+  - **Pengecualian Bot dari `StadiumLeaderboard`:** Rekor sesi terbaik pada papan `StadiumLeaderboard` hanya mencatat pelari manusia (`not isBot`) yang finis sebelum `timeoutSec`; catatan waktu Bot dikecualikan.
 
 ---
 
 ## 6. Spesifikasi Mesin AI Bot Cerminan Pemain (`FR-BOT`)
 
-- **`FR-BOT-01` (Generasi Profil Stat-Mirrored):**
+- **`FR-BOT-01` (Generasi Profil Stat-Mirrored & Redistribusi Anggaran Level Tinggi):**
   - Hitung rata-rata total 5 Atribut Utama (`AvgMainTotal`) dan 3 Atribut Lari (`AvgSportTotal`) dari semua pemain manusia di lobby.
   - Untuk setiap Bot yang mengisi jalur kosong (hingga total 8 pelari), pilih faktor acak `Scale = 1 + Random(-0.06, +0.06)`.
-  - Distribusikan `AvgMainTotal * Scale` menggunakan bobot arketipe:
+  - Distribusikan `AvgMainTotal * Scale` (serta `AvgSportTotal * Scale`) menggunakan bobot arketipe dengan **redistribusi anggaran proporsional iteratif** pada rentang `[1, 100]` (`allocateWeightedBudget`): apabila pembobotan membuat salah satu stat melampaui cap `100` (atau turun di bawah `1`) pada pemain ber-OVR tinggi/rendah, sisa anggaran yang terpotong secara deterministik didistribusikan ulang ke stat lain yang belum mentok agar total anggaran Bot tetap adil:
     - `ExplosiveStarter`: `Strength 24%, Agility 23%, Speed 21%, Coordination 17%, Stamina 15%`.
     - `RhythmCruiser`: `Coordination 23%, Speed 20%, Stamina 20%, Agility 19%, Strength 18%`.
     - `KickFinisher`: `Speed 24%, Stamina 24%, Coordination 19%, Agility 17%, Strength 16%`.
 - **`FR-BOT-02` (Otonomi Pengambilan Keputusan `4 Hz`):**
-  - `BotRunnerAgent` mengevaluasi kondisi lokal Bot tiap `0.25 detik` menggunakan data yang sama dengan HUD pemain (`DistanceMeters`, `Remaining`, `RaceStamina`, `StrideMomentum`, `LacticStrain`, `IsTiedUp`, `IsCurve`, dan jarak terhadap pelari terdepan):
+  - `BotRunnerAgent` mengevaluasi kondisi lokal Bot tiap `0.25 detik` menggunakan data yang sama dengan HUD pemain (`DistanceMeters`, `Remaining`, `RaceStamina`, `StrideMomentum`, `LacticStrain`, `IsTiedUp`, `IsGeometricallyOnCurve`, dan jarak terhadap pelari terdepan):
     - Reaksi start acak terdistribusi normal di `[0.13s, 0.28s]`.
     - Mulai dengan `Slow` pada `0–15m`, beralih ke `Run` sampai `StrideMomentum >= ThresholdArketipe` (`ExplosiveStarter: 78`, `RhythmCruiser: 88`, `KickFinisher: 85`).
-    - Pada 400m, `KickFinisher` & `RhythmCruiser` menghindari `Sprint` saat `IsCurve == true` kecuali `Remaining < 85m`, sedangkan `ExplosiveStarter` dapat mengambil risiko dorongan lebih awal.
+    - Pada 400m, `KickFinisher` & `RhythmCruiser` menghindari `Sprint` saat `IsGeometricallyOnCurve == true` kecuali `Remaining < 85m`, sedangkan `ExplosiveStarter` dapat mengambil risiko dorongan lebih awal.
+    - **Anti-OverStride di Final Kick:** Pada fase *final kick* (`Remaining <= 85m` & `LacticStrain < 92`), Bot hanya berpindah ke `Sprint` jika sudah berada pada mode `Sprint` atau memiliki `StrideMomentum >= 50` (`overStrideMomentumBelow`) agar tidak memicu penalti `OverStride`.
     - Jika `LacticStrain > 86` dan `Remaining > 35m`, Bot menurunkan mode ke `Run` (atau `Slow` jika `IsTiedUp == true`).
     - Saat `Remaining <= 2.4m`, Bot memicu `Chest Lean` dengan jeda akurasi acak kecil berdasarkan `Coordination`.
   - **Larangan Mutlak:** Bot dilarang memodifikasi `CurrentSpeed` secara langsung atau memakai *rubber-banding*.

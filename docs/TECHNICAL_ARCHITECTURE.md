@@ -121,8 +121,8 @@ sequenceDiagram
     TrainSvc->>TrainSvc: Buat TrainingSessionToken (sessionId, startTime) & pause Clock
     TrainSvc-->>Client: Return { ok = true, sessionId, drillConfig }
     Note over Client: Pemain memainkan Core Mini-Game (20-30s)
-    Client->>TrainSvc: InvokeServer("SubmitTrainingResult", sessionId, rawScore)
-    TrainSvc->>TrainSvc: Validasi sessionId, durasi >= minDurationSec, 0 <= rawScore <= 1000
+    Client->>TrainSvc: InvokeServer("SubmitTrainingResult", { sessionId, rawScore, telemetry })
+    TrainSvc->>TrainSvc: Validasi sessionId, durasi [15s..47s], rawScore [0..1000] & cross-check TrainingTelemetrySummary
     TrainSvc->>AttrSvc: ApplyTrainingGain (StatGain + DiminishingFactor)
     TrainSvc->>CondSvc: ApplyCost (-12 Energy, +10 Fatigue, +0.5 Fitness)
     TrainSvc->>Client: FireClient("ProfileUpdated", snapshotProfile)
@@ -155,9 +155,10 @@ sequenceDiagram
     end
 
     Client->>MatchSvc: FireServer("TriggerChestLean")
-    MatchSvc->>EconSvc: AwardMatchCash (Participation + Winner Bonus)
+    MatchSvc->>EconSvc: AwardMatchCash (jika didFinish & manualInputCount >= 1)
     MatchSvc->>MatchSvc: Hitung XP Atribut Lari + Dampak Kondisi/Cedera
-    MatchSvc->>Client: FireAllInMatch("MatchFinished", standings, rewards, conditionDelta)
+    MatchSvc->>Client: FireAllInMatch("MatchStateChanged", { phase = "Finished", standings, reward, personal, returnAfterSec = 3.0 })
+    Note over MatchSvc,Client: Server kembalikan karakter ke ATDC ~3s (atau via RequestReturnFromMatch); PostMatchSummaryGui tetap terbuka lokal hingga ditutup pemain
 ```
 
 ---
@@ -171,7 +172,7 @@ Seluruh komunikasi dikelompokkan dalam folder `ReplicatedStorage.Remotes` yang d
 |---|---|---|---|
 | `RequestProfileSnapshot` | `{}` | `{ ok: boolean, profile: PlayerProfile? }` | 1 req / 2.0s |
 | `RequestStartTraining` | `{ attributeId: MainAttributeId }` | `{ ok: boolean, reason: string?, sessionId: string?, drillId: string? }` | 1 req / 1.5s |
-| `SubmitTrainingResult` | `{ sessionId: string, rawScore: number }` | `{ ok: boolean, tier: string?, statGain: number?, newValue: number? }` | 1 req / 1.0s |
+| `SubmitTrainingResult` | `{ sessionId: string, rawScore: number, telemetry: TrainingTelemetrySummary }` | `{ ok: boolean, reason: string?, tier: string?, statGain: number?, newValue: number? }` | 1 req / 1.0s |
 | `CancelTraining` | `{ sessionId: string }` | `{ ok: boolean }` | 1 req / 1.0s |
 | `PurchaseFoodItem` | `{ itemId: string, quantity: number }` | `{ ok: boolean, reason: string?, newCash: number?, newQty: number? }` | 1 req / 0.5s |
 | `ConsumeFoodItem` | `{ itemId: string }` | `{ ok: boolean, reason: string?, condition: ConditionSnapshot? }` | 1 req / 0.5s |
@@ -184,10 +185,11 @@ Seluruh komunikasi dikelompokkan dalam folder `ReplicatedStorage.Remotes` yang d
 |---|---|---|---|
 | `ProfileUpdated` | Server → Client | Patch / snapshot profil (`Cash`, atribut, kondisi, jam, inventory) | Hanya dikirim ke pemilik profil |
 | `RaceLobbyUpdated` | Server → Client | `{ lobbyId, eventType, countdownSec, humanCount, maxLanes }` | Broadcast ke peserta lobby |
-| `MatchStateChanged` | Server → Client | `{ phase: "Prepared" \| "Marks" \| "Set" \| "Running" \| "Finished", payload }` | Penentu kamera & UI klien |
+| `MatchStateChanged` | Server → Client | `{ phase: "Prepared" \| "Marks" \| "Set" \| "Running" \| "Finished", ..., returnAfterSec?: 3.0 }` | Penentu kamera & UI klien; pada `Finished` server mengembalikan karakter dalam `~3s` sementara `PostMatchSummaryGui` tetap terbuka lokal |
 | `RaceStartReaction` | Client → Server | `{ lobbyId: string }` | Server menghitung selisih terhadap `GunFiredTimestamp` |
 | `SetRunMode` | Client → Server | `{ mode: "Slow" \| "Run" \| "Sprint" }` | Dibatasi maks `10 req/detik`; ditolak jika `IsTiedUp` & `Sprint` |
 | `TriggerChestLean` | Client → Server | `{}` | Maksimal 1x per lomba per pemain |
+| `RequestReturnFromMatch` | Client → Server | `{}` | Rate limit `1 req / 1.0s`; mempercepat pengembalian karakter ke ATDC sebelum timer `~3s` selesai |
 
 #### `UnreliableRemoteEvent` (Streaming Frekuensi Tinggi 20 Hz)
 | Nama Remote | Arah | Payload Ringkas | Catatan Keamanan |
@@ -200,8 +202,9 @@ Seluruh komunikasi dikelompokkan dalam folder `ReplicatedStorage.Remotes` yang d
 
 1. **Otoritas Pergerakan Lintasan Penuh di Server:** Selama lomba berlangsung, `Humanoid.WalkSpeed` klien dikunci (`0`) atau karakter di-anchor/digerakkan dari koordinat `TrackSplineUtil(lane, DistanceMeters)` yang dikirim server. Eksploitasi *speedhack* atau *teleport* di klien tidak memengaruhi `DistanceMeters` resmi maupun urutan finis.
 2. **Validasi Jarak Zona (`ZoneValidationSystem`):** Setiap interaksi `DormZone`, `TrainingZone`, `FoodCourtZone`, `MedicalZone`, dan papan pendaftaran `StadiumZone` diverifikasi jarak `PrimaryPart.Position` pemain terhadap *anchor* zona di server (`<= 14 studs`).
-3. **Anti-Cheat Skor Latihan:** Server memeriksa kepemilikan `sessionId` satu kali pakai, durasi minimal yang wajar (`>= minDurationSec`), rentang `rawScore` (`0–1000`), serta tidak mengizinkan dua sesi berjalan paralel.
-4. **Rate-Limiting Global:** Setiap `RemoteEvent` / `RemoteFunction` dilindungi *token bucket* per `Player.UserId` untuk mencegah serangan banjir paket (*remote spam*).
+3. **Anti-Cheat Skor Latihan & Cross-Check Telemetri:** Server memeriksa kepemilikan `sessionId` satu kali pakai, durasi wajar (`15s .. 47s`), rentang `rawScore` (`0–1000`), tidak mengizinkan dua sesi paralel, serta memverifikasi silang `telemetry: TrainingTelemetrySummary` (`{ inputCount, hitCount, missCount, activeDurationSec, maxCombo }`) terhadap batas per drill (`TrainingConfig.Drills[id].telemetryBounds`) dengan toleransi jeda dialog batal (`TelemetryDurationGraceSec = 2.0s`).
+4. **Rate-Limiting Global (*Fail-Closed*):** Setiap `RemoteEvent` / `RemoteFunction` dilindungi `Remotes.CheckRateLimit(player, remoteName)` per `Player.UserId`. Implementasinya bersifat ***fail-closed***: jika nama remote tidak terdaftar di `RATE_LIMIT_INTERVALS` (atau interval `<= 0`), server mencatat peringatan dan **menolak request (`return false`)** alih-alih meloloskannya.
+5. **Integritas Lomba & Pemulihan ATDC:** Pemutusan koneksi (*disconnect*) saat fase `Running` tetap memicu biaya kondisi pasca-lomba sebelum profil dilepas; hadiah penuh lomba mensyaratkan finis + partisipasi aktif (`manualInputCount >= 1`); `DormRest` & `GymRecovery` menegakkan syarat relevansi kondisi & *cooldown* server; pengembalian karakter otomatis `~3s` pasca-finis dipisahkan dari siklus tutup lokal `PostMatchSummaryGui` agar pemain tidak tertahan di lintasan namun tetap sempat membaca ringkasan.
 
 ---
 

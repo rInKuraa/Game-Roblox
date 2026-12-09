@@ -149,8 +149,8 @@ Setiap pelari memiliki tiga metrik internal lomba secara *real-time*: **`RaceSta
 stateDiagram-v2
     [*] --> BlockStart : Sinyal Pistol (Set -> Bang!)
     BlockStart --> Slow : Drive Phase 0-15m (Traksi Strength 1.25x)
-    Slow --> Run : Bangun Momentum (+22/dtk)
-    Run --> Sprint : StrideMomentum >= 85 => SlingshotSurge!
+    Slow --> Run : Bangun Momentum (+26/dtk)
+    Run --> Sprint : Momentum >= 85 & CD 4s => SlingshotSurge (-15 Mom)!
     Sprint --> Run : Redakan Laju Sebelum Asam Laktat Penuh
     Sprint --> TiedUp : LacticStrain == 100 (Otot Mengunci!)
     TiedUp --> Slow : Wajib Flush LacticStrain (-18/dtk) s.d. < 65
@@ -164,20 +164,20 @@ stateDiagram-v2
    - Menekan tombol start dalam `0.10s – 0.16s` pasca pistol meletus memicu **`Perfect Start`** (impuls awal kuat).
    - Menekan terlalu cepat (`< 0.08s` atau sebelum pistol) memicu **`False Start`** (jeda tersendat `0.35 detik`, tanpa diskualifikasi langsung pada level Amateur/Academy).
 2. **Tombol 1 — `Slow` (*Controlled Drive / Lactic Flush*):**
-   - **Fase Awal (`0–15m`):** Berperan sebagai gigi dorong berat (*Drive Phase*) bertraksi `1.25x` dari `Strength` tanpa risiko selip dan mengisi `StrideMomentum` awal hingga `45`.
-   - **Tengah Lomba & Tikungan:** Kecepatan target `~72% MaxSpeed`, kurasan stamina sangat rendah, **menguras `LacticStrain` sebesar `-18/detik`**, membuka kunci `IsTiedUp` saat `LacticStrain < 65`, dan memberi stabilitas tikungan `100%` di 400m. Namun turun mendadak dari `Sprint` penuh langsung ke `Slow` memangkas `StrideMomentum` (`-25/detik`).
+   - **Fase Awal (`0–15m`):** Berperan sebagai gigi dorong berat (*Drive Phase*) bertraksi `1.25x` dari `Strength` tanpa risiko selip dan mengisi `StrideMomentum` awal hingga `50` (`+32/detik`).
+   - **Tengah Lomba & Tikungan:** Kecepatan target `~72% MaxSpeed`, kurasan stamina sangat rendah, **menguras `LacticStrain` sebesar `-18/detik`**, membuka kunci `IsTiedUp` saat `LacticStrain < 65`, dan memberi stabilitas tikungan `100%` di 400m. Namun masuk ke `Slow` saat kecepatan aktual masih tinggi (`> 95% EffectiveMaxSpeed`, **`HighSprintDrop`**) memangkas `StrideMomentum` (`-25/detik`).
 3. **Tombol 2 — `Run` (*Rhythm Cruise / Pengumpul Momentum*):**
-   - Kecepatan jelajah `~88% MaxSpeed`, kurasan stamina moderat, menjaga `LacticStrain` stabil (`-3/detik` bila `< 60`), dan **mengisi `StrideMomentum` (`+22/detik`, dipercepat `Coordination`) hingga `100`**.
-   - **Keterkaitan ke `Sprint`:** Transisi `Run → Sprint` saat `StrideMomentum >= 85` memicu **`SlingshotSurge`** (`+12%` akselerasi instan & `-25%` biaya stamina awal). Sebaliknya, memaksa `Sprint` saat `StrideMomentum < 50` memicu **`OverStride`** (akselerasi lamban & pemborosan stamina/laktat `1.6x`).
+   - Kecepatan jelajah `~85% MaxSpeed`, kurasan stamina rendah, menjaga `LacticStrain` stabil (`-3/detik` bila `< 60`), dan **mengisi `StrideMomentum` (`+26/detik`, dipercepat `Coordination`) hingga `100`**, dengan redaman tikungan dari `Agility` dan `RunningEfficiency`.
+   - **Keterkaitan ke `Sprint`:** Transisi `Run → Sprint` saat `StrideMomentum >= 85` (dan *cooldown* `4.0 detik` siap) memicu **`SlingshotSurge`** (`2.0 detik`: `+25%` akselerasi instan, `-35%` biaya stamina, sekaligus mengonsumsi `15 StrideMomentum`). Sebaliknya, memaksa `Sprint` saat `StrideMomentum < 50` memicu **`OverStride`** (`2.4 detik`: akselerasi turun ke `0.45x`, boros stamina `1.75x` & laktat `2.20x`).
 4. **Tombol 3 — `Sprint` (*Max Effort / Final Kick*):**
-   - Membuka kecepatan puncak `100%–112% MaxSpeed` (`Speed` + `SprintTechnique`), menguras stamina cepat, **menaikkan `LacticStrain` `+14 s.d. +22/detik`**, serta terkena penalti tikungan `-6%` (diredam `Agility`) di belokan tajam 400m.
+   - Membuka kecepatan puncak `100%–105% MaxSpeed` (`Speed` + `SprintTechnique`, dengan `RunningEfficiency` meredam penurunan kecepatan saat stamina habis), menguras stamina cepat, **menaikkan `LacticStrain` `+11.5 s.d. +17.0/detik`**, serta terkena penalti tikungan `-6%` (diredam `Agility` & `RunningEfficiency`) pada sektor tikungan geometris 400m per jalur.
    - **Keterkaitan ke `Run` & `Slow`:** Jika `LacticStrain` mencapai `100`, atlet mengalami **`Tie-Up` (`IsTiedUp = true`)**: `Sprint` terputus otomatis DAN batas kecepatan `Run` ikut jatuh `-30%` sampai pemain turun ke `Slow` untuk membilas asam laktat hingga `< 65`!
 5. **Aksi `Chest Lean` (5 Meter Terakhir):**
    - Menekan `Lean` pada jarak `0m–2.5m` dari garis finis memberi keunggulan jangkauan dada `0.03s–0.06s` (krusial untuk *photo-finish*). Menekan terlalu jauh (`>3.5m`) membuat pelari oleng (`-15%` kecepatan selama `0.6s`).
 
 ### 8.3 Perbedaan Rasa Permainan: 100m vs 400m
 - **100m Sprint (`~10–13 detik`):** Terasa seperti *drag race* presisi—`Perfect Start` → `Slow` singkat (0–15m *drive*) → `Run` mengisi `StrideMomentum` hingga `85+` (15–50m) → ledakan `SlingshotSurge` di `Sprint` (50–100m) + `Chest Lean` tepat sebelum `LacticStrain` menyentuh 100!
-- **400m Satu Putaran (`~44–60 detik`):** Terasa seperti catur kecepatan—mengatur `Run` di trek lurus, menstabilkan tikungan pertama dan kedua dengan `Run`/`Slow`, membaca kapan lawan membakar `Sprint` terlalu dini, lalu melepaskan *Final Kick* di 80–100m terakhir tanpa terkena *Tie-Up*.
+- **400m Satu Putaran (`~44–60 detik`):** Terasa seperti catur kecepatan di lintasan oval dengan *staggered start* dan garis finis bersama 100m di ujung *Home Straight*—menstabilkan dua sektor tikungan geometris per jalur dengan `Run`/`Slow`, membaca kapan lawan membakar `Sprint` terlalu dini, lalu melepaskan *Final Kick* di **100m terakhir yang sepenuhnya lurus** di *Home Straight* tanpa terkena *Tie-Up*.
 
 ---
 

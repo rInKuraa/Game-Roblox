@@ -146,24 +146,25 @@ Seluruh parameter keseimbangan disimpan terpisah sebagai `ModuleScript` *read-on
 - `LowHungerThreshold = 25`, `LowHungerTrainingMod = 0.92`
 - `Tiers`: `SangatBaik`, `CukupBaik`, `Lelah`, `SangatLelah`, `Cedera` (ambang & pengali persis sesuai `SRS.md §3`).
 - `RecoveryActions`:
-  - `DormRest`: `{ durationSec = 12, costCash = 0, energyDelta = 35, fatigueDelta = -30, clockAdvanceSec = 21600 }`
-  - `GymRecovery`: `{ durationSec = 15, costCash = 0, fatigueDelta = -20, injuryRiskDelta = -15, fitnessDelta = 0.5 }`
-  - `MedicalPaid`: `{ durationSec = 2, costCash = 60, clearInjury = true, resetInjuryRisk = true, fatigueDelta = -15 }`
-  - `MedicalFree`: `{ durationSec = 30, costCash = 0, clearInjury = true, resetInjuryRisk = true }`
+  - `DormRest`: `{ durationSec = 12, costCash = 0, energyDelta = 35, fatigueDelta = -30, clockAdvanceSec = 21600, cooldownSec = 60, energyBelowThreshold = 95, fatigueAboveThreshold = 5 }`
+  - `GymRecovery`: `{ durationSec = 15, costCash = 0, fatigueDelta = -20, injuryRiskDelta = -15, fitnessDelta = 0.5, cooldownSec = 45, fatigueAboveThreshold = 5, requiresInjuryRiskAboveZero = true }`
+  - `MedicalPaid`: `{ durationSec = 2, costCash = 60, clearInjury = true, resetInjuryRisk = true, fatigueDelta = -15, cooldownSec = 0 }`
+  - `MedicalFree`: `{ durationSec = 30, costCash = 0, clearInjury = true, resetInjuryRisk = true, cooldownSec = 0 }`
 
 ### 2.4 `TrainingConfig.luau`
 - `SessionFeeCash = 25`, `EnergyCost = 12`, `FatigueCost = 10`, `FitnessGain = 0.5`
 - `BaseGain = 0.35`
 - `DiminishingMultipliers = { [0] = 1.00, [1] = 0.80, [2] = 0.60, [3] = 0.40 }`
 - `PerformanceTiers`: `Poor (0..299, 0.50)`, `Average (300..549, 0.85)`, `Good (550..749, 1.00)`, `Excellent (750..899, 1.20)`, `Perfect (900..1000, 1.40)`
-- `Drills` (mendukung properti `category: "Core" | "Alternative" | "Special"` — MVP mengaktifkan 5 *Core Drills*: `PowerSledDrive`, `Flying30mGates`, `PacedTempoShuttle`, `LateralConeWeave`, `DualSyncRings`).
+- **Validasi Telemetri Anti-Cheat:** `TelemetryInputMargin = 6`, `TelemetryHitMissMargin = 2`, `TelemetryDurationGraceSec = 2.0` (toleransi jeda dialog batal; `activeDurationSec >= minActiveDurationSec` dan `<= elapsed + 2.0s`).
+- `Drills` (mendukung properti `category: "Core" | "Alternative" | "Special"` serta `telemetryBounds: { minInputsForAnyScore = 1, maxInputsPerSec, maxScorePerHitCap, minActiveDurationSec = 15 }` — MVP mengaktifkan 5 *Core Drills*: `PowerSledDrive` `[5/s, 300]`, `Flying30mGates` `[4/s, 290]`, `PacedTempoShuttle` `[16/s, 250]`, `LateralConeWeave` `[8/s, 65]`, `DualSyncRings` `[10/s, 50]`).
 
 ### 2.5 `RunningMatchConfig.luau`
 - `TickRateHz = 20` (`dt = 0.05`), `StudsPerMeter = 3.5`, `MaxLanes = 8`, `LobbyWaitSec = 10`
 - `Events`:
   - `"100m"`: `{ distanceMeters = 100, hasCurves = false, energyCost = 14, fatigueCost = 12, fitnessGain = 0.6, baseInjuryRisk = 4, tieUpInjuryRisk = 12, xpWeights = { SprintTechnique = 0.60, RunningEfficiency = 0.25, EnduranceRunning = 0.15 } }`
-  - `"400m"`: `{ distanceMeters = 400, hasCurves = true, energyCost = 24, fatigueCost = 22, fitnessGain = 1.2, baseInjuryRisk = 8, tieUpInjuryRisk = 18, xpWeights = { EnduranceRunning = 0.50, RunningEfficiency = 0.30, SprintTechnique = 0.20 } }`
-- `ModeParams`: seluruh konstanta `Slow`, `Run`, `Sprint`, `SlingshotSurge` (`>= 85`), `OverStride` (`< 50`), `TieUp` (`>= 100`, pulih `< 65`), `StartReaction`, dan `ChestLean` sesuai `SRS.md §5`.
+  - `"400m"`: `{ distanceMeters = 400, hasCurves = true, energyCost = 24, fatigueCost = 22, fitnessGain = 1.2, baseInjuryRisk = 8, tieUpInjuryRisk = 18, xpWeights = { EnduranceRunning = 0.50, RunningEfficiency = 0.30, SprintTechnique = 0.20 } }` *(pengecekan tikungan aktual memakai `TrackSplineUtil.IsGeometricallyOnCurve` per jalur dengan 100m terakhir lurus di Home Straight)*
+- `ModeParams`: seluruh konstanta `Slow`, `Run`, `Sprint` (termasuk `curveEfficiencyBonusScale` & `zeroStaminaEfficiencyBonusScale` untuk `RunningEfficiency`), `Coupling` (`SlingshotSurge`: `>= 85`, `slingshotDurationSec = 2.0`, `slingshotAccelMult = 1.25`, `slingshotStaminaDrainMult = 0.65`, `slingshotCooldownSec = 4.0`, `slingshotMomentumCost = 15`; `OverStride`: `< 50`, `2.4s`, `0.45x` accel, `1.75x` stamina, `2.20x` laktat; `TieUp`: `>= 100`, pulih `< 65`), `StartReaction`, dan `ChestLean` sesuai `SRS.md §5`.
 - `BotConfig`: `DecisionRateHz = 4`, `StatJitterRange = { -0.06, 0.06 }`, bobot 3 arketipe (`ExplosiveStarter`, `RhythmCruiser`, `KickFinisher`).
 
 ### 2.6 `EconomyConfig.luau` & `FoodCatalog.luau`

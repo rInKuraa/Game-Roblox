@@ -127,7 +127,7 @@ type SessionBestRecord = {
 	displayName: string,
 }
 
-local LANE_SEED_ORDER: { number } = table.freeze({ 4, 5, 3, 6, 2, 7, 1, 8 })
+local laneRng = Random.new()
 local VALID_EVENT_TYPES: { [string]: boolean } = table.freeze({
 	["100m"] = true,
 	["400m"] = true,
@@ -152,11 +152,29 @@ local botProvider: BotProviderHooks? = nil
 
 local sessionBestByEvent: { [string]: SessionBestRecord } = {}
 local feedbackSeqByUser: { [number]: number } = {}
+local lastLaneByUserId: { [number]: number } = {}
 local lobbyTickAccumulator = 0
 
 local isInitialized = false
 local isStarted = false
 local tryLaunchReadyLobby: () -> ()
+
+local function buildShuffledLanes(avoidFirstLane: number?): { number }
+	local maxLanes = RunningMatchConfig.MaxLanes
+	local lanes: { number } = table.create(maxLanes)
+	for lane = 1, maxLanes do
+		lanes[lane] = lane
+	end
+	for i = maxLanes, 2, -1 do
+		local j = laneRng:NextInteger(1, i)
+		lanes[i], lanes[j] = lanes[j], lanes[i]
+	end
+	if avoidFirstLane ~= nil and maxLanes > 1 and lanes[1] == avoidFirstLane then
+		local swapIdx = laneRng:NextInteger(2, maxLanes)
+		lanes[1], lanes[swapIdx] = lanes[swapIdx], lanes[1]
+	end
+	return lanes
+end
 
 local function getEventTimeoutSec(eventType: EventType): number
 	local cfg = RunningMatchConfig.Events[eventType]
@@ -922,13 +940,17 @@ local function startMatchFromLobby(lobby: WaitingLobby)
 		personalByUserId = {},
 	}
 
+	local avoidSoloRepeatLane: number? = if #validHumans == 1 then lastLaneByUserId[validHumans[1].UserId] else nil
+	local shuffledLanes = buildShuffledLanes(avoidSoloRepeatLane)
+
 	local usedLanes: { [number]: boolean } = {}
 	for index, player in ipairs(validHumans) do
-		local lane = LANE_SEED_ORDER[index] or index
+		local lane = shuffledLanes[index] or index
 		usedLanes[lane] = true
 
 		local profile = validHumanProfiles[index]
 		local userId = player.UserId
+		lastLaneByUserId[userId] = lane
 
 		PlayerStateService:SetState(player, "InRunningMatch", "Match_" .. lobby.eventType)
 		clearFeedbackAttribute(player)
@@ -1298,6 +1320,7 @@ end
 local function handlePlayerRemoving(player: Player)
 	local userId = player.UserId
 	feedbackSeqByUser[userId] = nil
+	lastLaneByUserId[userId] = nil
 
 	removeUserFromWaitingLobby(userId, false, "PlayerLeft")
 
