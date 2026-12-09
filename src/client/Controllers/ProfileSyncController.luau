@@ -110,8 +110,8 @@ function ProfileSyncController:Start()
 
 	-- Tarik snapshot awal agar tidak kehilangan event jika server selesai memuat sebelum klien terhubung
 	task.spawn(function()
-		local snapshotFn = Remotes.GetFunction("RequestProfileSnapshot")
 		local ok, response = pcall(function()
+			local snapshotFn = Remotes.GetFunction("RequestProfileSnapshot")
 			return snapshotFn:InvokeServer()
 		end)
 		if not ok or type(response) ~= "table" then

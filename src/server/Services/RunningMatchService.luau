@@ -1195,8 +1195,10 @@ local function handlePlayerRemoving(player: Player)
 	local match = activeMatch
 	if match ~= nil and match.connectedHumanSet[userId] then
 		match.connectedHumanSet[userId] = false
-		if not hasAnyConnectedHuman(match) and match.phase ~= "Finished" then
-			match.aborted = true
+		if not hasAnyConnectedHuman(match) then
+			if match.phase ~= "Finished" then
+				match.aborted = true
+			end
 			cleanupAndReturnPlayers(match)
 		end
 	end
@@ -1245,7 +1247,7 @@ function RunningMatchService:JoinQueue(
 			existingLobby.instantRequested = true
 			existingLobby.countdownSec = 0
 			broadcastLobbyUpdated(existingLobby)
-			task.spawn(tryLaunchReadyLobby)
+			task.defer(tryLaunchReadyLobby)
 			return {
 				ok = true,
 				reason = nil,
@@ -1345,7 +1347,7 @@ function RunningMatchService:JoinQueue(
 		activeMatch == nil
 		and (targetLobby.instantRequested or #targetLobby.humanUserIds >= RunningMatchConfig.MaxLanes)
 	then
-		task.spawn(tryLaunchReadyLobby)
+		task.defer(tryLaunchReadyLobby)
 	end
 
 	return {
@@ -1384,6 +1386,33 @@ function RunningMatchService:Init()
 		return
 	end
 	isInitialized = true
+
+	WorldTeleportAdapter:SetRaceRespawnResolver(function(player: Player)
+		if PlayerStateService:GetState(player) ~= "InRunningMatch" then
+			return nil
+		end
+		local match = activeMatch
+		if match == nil then
+			return nil
+		end
+		local userId = player.UserId
+		if not match.connectedHumanSet[userId] then
+			return nil
+		end
+		local lane = match.laneByUserId[userId]
+		if lane == nil then
+			return nil
+		end
+		local runner = match.runnersByLane[lane]
+		if runner == nil then
+			return nil
+		end
+		return {
+			eventType = match.eventType,
+			lane = runner.lane,
+			distanceMeters = runner.distanceMeters,
+		}
+	end)
 
 	local joinFn = Remotes.GetFunction("JoinRaceQueue")
 	joinFn.OnServerInvoke = function(player: Player, payload: any): JoinRaceQueueResponse

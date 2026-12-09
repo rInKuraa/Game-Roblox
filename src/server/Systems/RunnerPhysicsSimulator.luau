@@ -91,6 +91,24 @@ local function decayTimer(value: number, dt: number): number
 	return remaining
 end
 
+local function computeCurvePenalty(
+	onCurve: boolean,
+	basePenalty: number,
+	agilityBonusScale: number,
+	efficiencyBonusScale: number,
+	profile: RunnerPhysicsProfile
+): number
+	if not onCurve then
+		return 1.00
+	end
+	return math.min(
+		1.00,
+		basePenalty
+			+ (profile.Agility / 100) * agilityBonusScale
+			+ (profile.RunningEfficiency / 100) * efficiencyBonusScale
+	)
+end
+
 local RunnerPhysicsSimulator = {}
 
 -- Menyusun profil fisika terhitung dari 5 atribut utama, 3 atribut lari, dan ConditionTier saat lomba dimulai.
@@ -442,15 +460,24 @@ function RunnerPhysicsSimulator.StepRunner(
 			else RunCfg.lacticCreepAboveThresholdPerSec
 		runner.lacticStrain = math.clamp(runner.lacticStrain + lacticDelta * dt, 0, 100)
 
-		curvePenalty = if onCurve
-			then (RunCfg.curvePenaltyBase + (profile.Agility / 100) * RunCfg.curveAgilityBonusScale)
-			else 1.00
+		curvePenalty = computeCurvePenalty(
+			onCurve,
+			RunCfg.curvePenaltyBase,
+			RunCfg.curveAgilityBonusScale,
+			RunCfg.curveEfficiencyBonusScale,
+			profile
+		)
 	elseif runner.currentMode == "Sprint" then
 		targetSpeed = (
 			SprintCfg.baseTargetSpeedRatio + SprintCfg.sprintTechBonusScale * (profile.SprintTechnique / 100)
 		) * profile.effectiveMaxSpeed
 		if runner.raceStamina <= 0 then
-			targetSpeed *= SprintCfg.zeroStaminaSpeedMult
+			local zeroStaminaMult = math.min(
+				1.00,
+				SprintCfg.zeroStaminaSpeedMult
+					+ (profile.RunningEfficiency / 100) * SprintCfg.zeroStaminaEfficiencyBonusScale
+			)
+			targetSpeed *= zeroStaminaMult
 		end
 
 		local accelCoupling = if hasSlingshot
@@ -478,9 +505,13 @@ function RunnerPhysicsSimulator.StepRunner(
 			100
 		)
 
-		curvePenalty = if onCurve
-			then (SprintCfg.curvePenaltyBase + (profile.Agility / 100) * SprintCfg.curveAgilityBonusScale)
-			else 1.00
+		curvePenalty = computeCurvePenalty(
+			onCurve,
+			SprintCfg.curvePenaltyBase,
+			SprintCfg.curveAgilityBonusScale,
+			SprintCfg.curveEfficiencyBonusScale,
+			profile
+		)
 		runner.strideMomentum = math.max(0, runner.strideMomentum - SprintCfg.momentumDecayPerSec * dt)
 	end
 
@@ -494,9 +525,13 @@ function RunnerPhysicsSimulator.StepRunner(
 			runner.currentMode = "Run"
 			-- Terapkan penalti Run -30% segera pada tick saat Tie-Up terpicu
 			targetSpeed = RunCfg.targetSpeedRatio * profile.effectiveMaxSpeed * RunCfg.tiedUpSpeedMult
-			curvePenalty = if onCurve
-				then (RunCfg.curvePenaltyBase + (profile.Agility / 100) * RunCfg.curveAgilityBonusScale)
-				else 1.00
+			curvePenalty = computeCurvePenalty(
+				onCurve,
+				RunCfg.curvePenaltyBase,
+				RunCfg.curveAgilityBonusScale,
+				RunCfg.curveEfficiencyBonusScale,
+				profile
+			)
 		end
 		result.enteredTieUp = true
 	elseif runner.isTiedUp and runner.lacticStrain < CouplingCfg.tieUpReleaseLacticBelow then

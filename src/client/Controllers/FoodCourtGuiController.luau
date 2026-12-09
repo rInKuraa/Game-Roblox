@@ -272,6 +272,13 @@ local function adjustQuantity(itemId: string, delta: number)
 	refreshView()
 end
 
+local function invokeRemoteSafe(remoteName: Remotes.RemoteFunctionName, payload: any): (boolean, any)
+	return pcall(function()
+		local remoteFn = Remotes.GetFunction(remoteName)
+		return remoteFn:InvokeServer(payload)
+	end)
+end
+
 local function handlePurchaseRequest(itemId: string)
 	if activePurchaseItemId ~= nil then
 		return
@@ -298,14 +305,11 @@ local function handlePurchaseRequest(itemId: string)
 	refreshView()
 
 	task.spawn(function()
-		local purchaseFn = Remotes.GetFunction("PurchaseFoodItem")
 		local requestPayload: PurchaseFoodItemRequest = {
 			itemId = itemId,
 			quantity = quantity,
 		}
-		local ok, rawResponse = pcall(function()
-			return purchaseFn:InvokeServer(requestPayload)
-		end)
+		local ok, rawResponse = invokeRemoteSafe("PurchaseFoodItem", requestPayload)
 
 		activePurchaseItemId = nil
 

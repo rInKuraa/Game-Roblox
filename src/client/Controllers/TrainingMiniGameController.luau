@@ -924,6 +924,13 @@ local function showResultSummaryCard(
 	end)
 end
 
+local function invokeRemoteSafe(remoteName: Remotes.RemoteFunctionName, payload: any): (boolean, any)
+	return pcall(function()
+		local remoteFn = Remotes.GetFunction(remoteName)
+		return remoteFn:InvokeServer(payload)
+	end)
+end
+
 local function submitDrillCompletion(rawScore: number)
 	if isSubmittingResult or isCancellingSession then
 		return
@@ -949,15 +956,12 @@ local function submitDrillCompletion(rawScore: number)
 	end
 
 	task.spawn(function()
-		local submitFn = Remotes.GetFunction("SubmitTrainingResult")
 		local payload: SubmitTrainingResultRequest = {
 			sessionId = sessionId,
 			rawScore = clampedIntScore,
 		}
 
-		local ok, rawResponse = pcall(function()
-			return submitFn:InvokeServer(payload)
-		end)
+		local ok, rawResponse = invokeRemoteSafe("SubmitTrainingResult", payload)
 
 		teardownActiveSessionUi()
 
@@ -999,14 +1003,11 @@ local function confirmCancelActiveSession()
 	drillScope:Clean()
 
 	task.spawn(function()
-		local cancelFn = Remotes.GetFunction("CancelTraining")
 		local payload: CancelTrainingRequest = {
 			sessionId = sessionId,
 		}
 
-		pcall(function()
-			return cancelFn:InvokeServer(payload) :: CancelTrainingResponse
-		end)
+		invokeRemoteSafe("CancelTraining", payload)
 
 		teardownActiveSessionUi()
 		HudController:ShowNotification(
@@ -1129,15 +1130,12 @@ local function requestStartTrainingFromPanel()
 	refreshPrePanelContent()
 
 	task.spawn(function()
-		local startFn = Remotes.GetFunction("RequestStartTraining")
 		local payload: RequestStartTrainingRequest = {
 			attributeId = attributeId,
 			drillId = drillId,
 		}
 
-		local ok, rawResponse = pcall(function()
-			return startFn:InvokeServer(payload)
-		end)
+		local ok, rawResponse = invokeRemoteSafe("RequestStartTraining", payload)
 
 		isStartRequestInFlight = false
 

@@ -478,6 +478,13 @@ local function updateProgressFrame()
 	guiRefs.timerLabel.Text = string.format("%.1fs", remaining)
 end
 
+local function invokeRemoteSafe(remoteName: Remotes.RemoteFunctionName, payload: any): (boolean, any)
+	return pcall(function()
+		local remoteFn = Remotes.GetFunction(remoteName)
+		return remoteFn:InvokeServer(payload)
+	end)
+end
+
 local function handleRecoveryInteraction(context: InteractionContext)
 	local actionType = context.recoveryActionType
 	if actionType == nil then
@@ -515,14 +522,10 @@ local function handleRecoveryInteraction(context: InteractionContext)
 	isRequestInFlight = true
 
 	task.spawn(function()
-		local recoveryFn = Remotes.GetFunction("RequestRecoveryAction")
 		local payload: RequestRecoveryActionRequest = {
 			actionType = actionType,
 		}
-
-		local ok, rawResponse = pcall(function()
-			return recoveryFn:InvokeServer(payload)
-		end)
+		local ok, rawResponse = invokeRemoteSafe("RequestRecoveryAction", payload)
 
 		isRequestInFlight = false
 

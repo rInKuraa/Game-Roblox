@@ -86,7 +86,15 @@ type RunnerVisualState = {
 	finished: boolean,
 	finishTimeSec: number?,
 	lastSnapshotClock: number,
+	cachedAnimator: Animator?,
 	runTrack: AnimationTrack?,
+	idleTrack: AnimationTrack?,
+	preferredRunAnimId: string?,
+	preferredIdleAnimId: string?,
+	animLoadAttempted: boolean,
+	animLoadFailed: boolean,
+	animRetryCount: number,
+	animRetryAtClock: number,
 	trackedCharacter: Model?,
 	currentPitchDeg: number,
 }
@@ -278,6 +286,13 @@ local function computeCharacterHipOffset(character: Model): number
 	return DEFAULT_HIP_OFFSET_STUDS
 end
 
+local DEFAULT_R15_RUN_ANIM_ID = "rbxassetid://507767714"
+local DEFAULT_R15_IDLE_ANIM_ID = "rbxassetid://507766388"
+local DEFAULT_R6_RUN_ANIM_ID = "rbxassetid://180426354"
+local DEFAULT_R6_IDLE_ANIM_ID = "rbxassetid://180435571"
+local ANIM_RETRY_INTERVAL_SEC = 0.05
+local ANIM_MAX_RETRIES = 20
+
 local function findRunnerCharacter(visual: RunnerVisualState): Model?
 	if not visual.isBot and visual.userId ~= nil then
 		local player = Players:GetPlayerByUserId(visual.userId)
@@ -285,6 +300,11 @@ local function findRunnerCharacter(visual: RunnerVisualState): Model?
 			return player.Character
 		end
 		return nil
+	end
+
+	-- Gunakan referensi rig Bot yang sudah di-cache agar tidak mencari di Workspace setiap frame
+	if visual.trackedCharacter ~= nil and visual.trackedCharacter.Parent ~= nil then
+		return visual.trackedCharacter
 	end
 
 	-- Dukungan model rig NPC Bot Milestone 7 (Workspace.ActiveRaceBots)
@@ -300,67 +320,193 @@ local function findRunnerCharacter(visual: RunnerVisualState): Model?
 	return nil
 end
 
-local function ensureRunAnimationTrack(visual: RunnerVisualState, character: Model): AnimationTrack?
-	if visual.trackedCharacter == character and visual.runTrack ~= nil then
-		return visual.runTrack
-	end
-
+local function clearVisualAnimationCache(visual: RunnerVisualState)
 	if visual.runTrack ~= nil then
+		local track = visual.runTrack
 		pcall(function()
-			visual.runTrack:Stop(0.1)
-			visual.runTrack:Destroy()
+			track:Stop(0.15)
+			track:Destroy()
 		end)
 		visual.runTrack = nil
 	end
-	visual.trackedCharacter = character
+	if visual.idleTrack ~= nil then
+		local track = visual.idleTrack
+		pcall(function()
+			track:Stop(0.15)
+			track:Destroy()
+		end)
+		visual.idleTrack = nil
+	end
+	visual.cachedAnimator = nil
+	visual.animLoadAttempted = false
+	visual.animLoadFailed = false
+	visual.animRetryCount = 0
+	visual.animRetryAtClock = 0
+	visual.trackedCharacter = nil
+end
+
+local function resolveRunnerAnimationIds(
+	visual: RunnerVisualState,
+	character: Model,
+	humanoid: Humanoid
+): (string, string)
+	local isR6 = humanoid.RigType == Enum.HumanoidRigType.R6
+	local fallbackRunId = if isR6 then DEFAULT_R6_RUN_ANIM_ID else DEFAULT_R15_RUN_ANIM_ID
+	local fallbackIdleId = if isR6 then DEFAULT_R6_IDLE_ANIM_ID else DEFAULT_R15_IDLE_ANIM_ID
+
+	local resolvedRunId: string? = visual.preferredRunAnimId
+	local resolvedIdleId: string? = visual.preferredIdleAnimId
+
+	-- Prioritas 1: animasi eksplisit dari BotRunnerService (RaceAnimations)
+	if resolvedRunId == nil or resolvedIdleId == nil then
+		local raceAnims = character:FindFirstChild("RaceAnimations")
+		if raceAnims ~= nil then
+			local runAnim = raceAnims:FindFirstChild("Run")
+			if resolvedRunId == nil and runAnim ~= nil and runAnim:IsA("Animation") and runAnim.AnimationId ~= "" then
+				resolvedRunId = runAnim.AnimationId
+			end
+			local idleAnim = raceAnims:FindFirstChild("Idle")
+			if
+				resolvedIdleId == nil
+				and idleAnim ~= nil
+				and idleAnim:IsA("Animation")
+				and idleAnim.AnimationId ~= ""
+			then
+				resolvedIdleId = idleAnim.AnimationId
+			end
+		elseif not visual.isBot then
+			-- Prioritas 2 (khusus pemain manusia, dijalankan sekali saat rig baru terdeteksi): hormati bundle Animate
+			local animateScript = character:FindFirstChild("Animate")
+			if animateScript ~= nil then
+				local runContainer = animateScript:FindFirstChild("run") or animateScript:FindFirstChild("walk")
+				if runContainer ~= nil then
+					local animObj = runContainer:FindFirstChildOfClass("Animation")
+					if resolvedRunId == nil and animObj ~= nil and animObj.AnimationId ~= "" then
+						resolvedRunId = animObj.AnimationId
+					end
+				end
+				local idleContainer = animateScript:FindFirstChild("idle")
+				if idleContainer ~= nil then
+					local animObj = idleContainer:FindFirstChildOfClass("Animation")
+					if resolvedIdleId == nil and animObj ~= nil and animObj.AnimationId ~= "" then
+						resolvedIdleId = animObj.AnimationId
+					end
+				end
+			end
+		end
+	end
+
+	-- Simpan ID animasi avatar agar konsisten bila pemain respawn di tengah lomba sebelum Animate selesai dimuat
+	if resolvedRunId ~= nil then
+		visual.preferredRunAnimId = resolvedRunId
+	end
+	if resolvedIdleId ~= nil then
+		visual.preferredIdleAnimId = resolvedIdleId
+	end
+
+	return resolvedRunId or fallbackRunId, resolvedIdleId or fallbackIdleId
+end
+
+local function loadCachedTrack(
+	animator: Animator,
+	primaryId: string,
+	fallbackId: string,
+	priority: Enum.AnimationPriority
+): AnimationTrack?
+	local function tryLoad(animId: string): AnimationTrack?
+		local animObj = Instance.new("Animation")
+		animObj.AnimationId = animId
+		local ok, trackOrErr = pcall(function()
+			return animator:LoadAnimation(animObj)
+		end)
+		if ok and trackOrErr ~= nil then
+			matchScope:AddInstance(animObj)
+			trackOrErr.Priority = priority
+			trackOrErr.Looped = true
+			return trackOrErr
+		end
+		animObj:Destroy()
+		return nil
+	end
+
+	local track = tryLoad(primaryId)
+	if track == nil and fallbackId ~= primaryId then
+		track = tryLoad(fallbackId)
+	end
+	return track
+end
+
+local function ensureRunnerAnimationTracks(
+	visual: RunnerVisualState,
+	character: Model
+): (AnimationTrack?, AnimationTrack?)
+	if visual.trackedCharacter == character then
+		if visual.cachedAnimator ~= nil and visual.cachedAnimator.Parent == nil then
+			clearVisualAnimationCache(visual)
+			visual.trackedCharacter = character
+		elseif visual.animLoadAttempted then
+			if visual.animLoadFailed then
+				return nil, nil
+			end
+			return visual.runTrack, visual.idleTrack
+		elseif os.clock() < visual.animRetryAtClock then
+			return nil, nil
+		end
+	else
+		clearVisualAnimationCache(visual)
+		visual.trackedCharacter = character
+	end
 
 	local humanoid = character:FindFirstChildOfClass("Humanoid")
-	if humanoid == nil then
-		return nil
+	if humanoid ~= nil and humanoid.Health <= 0 then
+		return nil, nil
 	end
-	local animator = humanoid:FindFirstChildOfClass("Animator")
-	if animator == nil then
-		return nil
-	end
-
-	local animateScript = character:FindFirstChild("Animate")
-	if animateScript == nil then
-		return nil
-	end
-
-	local runContainer = animateScript:FindFirstChild("run") or animateScript:FindFirstChild("walk")
-	if runContainer == nil then
-		return nil
+	local animator = if humanoid ~= nil then humanoid:FindFirstChildOfClass("Animator") else nil
+	if humanoid == nil or animator == nil then
+		visual.animRetryCount += 1
+		if visual.animRetryCount >= ANIM_MAX_RETRIES then
+			visual.animLoadAttempted = true
+			visual.animLoadFailed = true
+		else
+			visual.animRetryAtClock = os.clock() + ANIM_RETRY_INTERVAL_SEC
+		end
+		return nil, nil
 	end
 
-	local animObj = runContainer:FindFirstChildOfClass("Animation")
-	if animObj == nil then
-		return nil
+	local isR6 = humanoid.RigType == Enum.HumanoidRigType.R6
+	local fallbackRunId = if isR6 then DEFAULT_R6_RUN_ANIM_ID else DEFAULT_R15_RUN_ANIM_ID
+	local fallbackIdleId = if isR6 then DEFAULT_R6_IDLE_ANIM_ID else DEFAULT_R15_IDLE_ANIM_ID
+	local runAnimId, idleAnimId = resolveRunnerAnimationIds(visual, character, humanoid)
+
+	-- Gunakan prioritas Action untuk runTrack agar tidak tertimpa skrip Animate bawaan saat karakter respawn di tengah lomba
+	local runTrack = loadCachedTrack(animator, runAnimId, fallbackRunId, Enum.AnimationPriority.Action)
+	local idleTrack = if visual.isBot
+		then loadCachedTrack(animator, idleAnimId, fallbackIdleId, Enum.AnimationPriority.Idle)
+		else nil
+
+	if runTrack == nil and idleTrack == nil then
+		visual.animRetryCount += 1
+		if visual.animRetryCount >= ANIM_MAX_RETRIES then
+			visual.animLoadAttempted = true
+			visual.animLoadFailed = true
+		else
+			visual.animRetryAtClock = os.clock() + ANIM_RETRY_INTERVAL_SEC
+		end
+		return nil, nil
 	end
 
-	local ok, track = pcall(function()
-		return animator:LoadAnimation(animObj)
-	end)
-	if ok and track ~= nil then
-		track.Priority = Enum.AnimationPriority.Movement
-		track.Looped = true
-		visual.runTrack = track
-		return track
-	end
-	return nil
+	visual.cachedAnimator = animator
+	visual.animLoadAttempted = true
+	visual.runTrack = runTrack
+	visual.idleTrack = idleTrack
+	visual.animLoadFailed = false
+
+	return runTrack, idleTrack
 end
 
 local function stopAllRunnerTracks()
 	for _, visual in pairs(runnersByLane) do
-		if visual.runTrack ~= nil then
-			local track = visual.runTrack
-			pcall(function()
-				track:Stop(0.15)
-				track:Destroy()
-			end)
-			visual.runTrack = nil
-		end
-		visual.trackedCharacter = nil
+		clearVisualAnimationCache(visual)
 	end
 end
 
@@ -1698,6 +1844,13 @@ local function refreshRegModal()
 	end
 end
 
+local function invokeRemoteSafe(remoteName: Remotes.RemoteFunctionName, payload: any): (boolean, any)
+	return pcall(function()
+		local remoteFn = Remotes.GetFunction(remoteName)
+		return remoteFn:InvokeServer(payload)
+	end)
+end
+
 local function sendJoinQueueRequest(eventType: EventType, instantSolo: boolean)
 	if isQueueRequestInFlight then
 		return
@@ -1713,14 +1866,11 @@ local function sendJoinQueueRequest(eventType: EventType, instantSolo: boolean)
 	refreshRegModal()
 
 	task.spawn(function()
-		local joinFn = Remotes.GetFunction("JoinRaceQueue")
 		local payload: JoinRaceQueueRequest = {
 			eventType = eventType,
 			instantSolo = instantSolo,
 		}
-		local ok, rawResponse = pcall(function()
-			return joinFn:InvokeServer(payload)
-		end)
+		local ok, rawResponse = invokeRemoteSafe("JoinRaceQueue", payload)
 
 		isQueueRequestInFlight = false
 
@@ -1754,18 +1904,22 @@ local function sendLeaveQueueRequest()
 	isLeaveRequestInFlight = true
 
 	task.spawn(function()
-		local leaveFn = Remotes.GetFunction("LeaveRaceQueue")
-		local ok, rawResponse = pcall(function()
-			return leaveFn:InvokeServer({})
-		end)
+		local ok, rawResponse = invokeRemoteSafe("LeaveRaceQueue", {})
 		isLeaveRequestInFlight = false
 
-		if ok and type(rawResponse) == "table" then
-			local response = rawResponse :: LeaveRaceQueueResponse
-			if response.ok then
-				hideLobbyBanner()
-				HudController:ShowNotification("Keluar Antrean", "Anda telah keluar dari antrean lomba.", "Info")
-			end
+		if not ok or type(rawResponse) ~= "table" then
+			HudController:ShowNotification(
+				"Gagal Keluar Antrean",
+				"Terjadi kendala komunikasi dengan server. Coba lagi.",
+				"Error"
+			)
+			return
+		end
+
+		local response = rawResponse :: LeaveRaceQueueResponse
+		if response.ok then
+			hideLobbyBanner()
+			HudController:ShowNotification("Keluar Antrean", "Anda telah keluar dari antrean lomba.", "Info")
 		end
 	end)
 end
@@ -1862,7 +2016,7 @@ local function requestRunMode(mode: ActiveRunMode)
 	local changedMode = optimisticMode ~= mode
 	optimisticMode = mode
 
-	if localVisual ~= nil and localVisual.mode == mode and pendingModeToSend == nil then
+	if lastSentMode == mode and pendingModeToSend == nil then
 		return
 	end
 
@@ -1881,6 +2035,11 @@ end
 
 local function flushPendingModeIfReady()
 	if pendingModeToSend == nil or activeMatchPhase ~= "Running" then
+		return
+	end
+	local localVisual = if localLane ~= nil then runnersByLane[localLane] else nil
+	if localVisual ~= nil and localVisual.tiedUp and pendingModeToSend == "Sprint" then
+		pendingModeToSend = nil
 		return
 	end
 	if (os.clock() - lastModeSendClock) >= MODE_SEND_MIN_INTERVAL_SEC then
@@ -2329,15 +2488,23 @@ local function stepRunnerInterpolation(dt: number)
 				character:PivotTo(baseCFrame * CFrame.Angles(math.rad(visual.currentPitchDeg), 0, 0))
 			end
 
-			local runTrack = ensureRunAnimationTrack(visual, character)
-			if runTrack ~= nil then
-				if visual.speed > 0.35 then
+			local runTrack, idleTrack = ensureRunnerAnimationTracks(visual, character)
+			if visual.speed > 0.35 then
+				if idleTrack ~= nil and idleTrack.IsPlaying then
+					idleTrack:Stop(0.12)
+				end
+				if runTrack ~= nil then
 					if not runTrack.IsPlaying then
 						runTrack:Play(0.1)
 					end
 					runTrack:AdjustSpeed(math.clamp(visual.speed / 5.2, 0.65, 2.35))
-				elseif runTrack.IsPlaying then
+				end
+			else
+				if runTrack ~= nil and runTrack.IsPlaying then
 					runTrack:Stop(0.15)
+				end
+				if idleTrack ~= nil and not idleTrack.IsPlaying then
+					idleTrack:Play(0.15)
 				end
 			end
 		end
@@ -2560,7 +2727,15 @@ local function mountActiveMatchUi(payload: MatchStateChangedPayload)
 				finished = false,
 				finishTimeSec = nil,
 				lastSnapshotClock = now,
+				cachedAnimator = nil,
 				runTrack = nil,
+				idleTrack = nil,
+				preferredRunAnimId = nil,
+				preferredIdleAnimId = nil,
+				animLoadAttempted = false,
+				animLoadFailed = false,
+				animRetryCount = 0,
+				animRetryAtClock = 0,
 				trackedCharacter = nil,
 				currentPitchDeg = 0,
 			}
@@ -2576,6 +2751,7 @@ local function mountActiveMatchUi(payload: MatchStateChangedPayload)
 	InventoryGuiController:Close()
 	TrainingMiniGameController:ClosePrePanel()
 	HudController:SetVisible(false)
+	matchScope:AddCallback(stopAllRunnerTracks)
 	matchScope:AddCallback(function()
 		HudController:SetVisible(true)
 	end)
@@ -2764,10 +2940,16 @@ local function handleMatchStateChanged(payload: any)
 		FeedbackController:Play("RaceSet")
 		showPhaseCallout("SET...", COLOR_GOLD, nil)
 	elseif typed.phase == "Running" then
+		lastSentMode = nil
+		pendingModeToSend = nil
+		optimisticMode = "Idle"
 		gunFiredLocalClock = os.clock()
 		FeedbackController:Play("RaceStartGun")
 		showPhaseCallout("BANG!  GO!", Palette.GreenBright, 1.1)
 	elseif typed.phase == "Finished" then
+		lastSentMode = nil
+		pendingModeToSend = nil
+		optimisticMode = "Idle"
 		FeedbackController:StopPeriodicCue("RaceTieUpPulse")
 		showPhaseCallout("FINISH!", COLOR_GOLD, 1.2)
 		if customFinishHandler ~= nil then
@@ -2828,9 +3010,15 @@ local function handleRaceSnapshot(payload: any)
 				if snap.mode ~= "Idle" then
 					hasSentStartReaction = true
 				end
-				if snap.tiedUp and (lastSentMode == "Sprint" or optimisticMode == "Sprint") then
-					lastSentMode = "Run"
-					optimisticMode = "Run"
+				if snap.tiedUp then
+					if pendingModeToSend == "Sprint" then
+						pendingModeToSend = nil
+					end
+					if lastSentMode == "Sprint" or optimisticMode == "Sprint" then
+						local forcedMode: ActiveRunMode = if snap.mode == "Slow" then "Slow" else "Run"
+						lastSentMode = forcedMode
+						optimisticMode = forcedMode
+					end
 				elseif snap.mode == optimisticMode then
 					optimisticMode = snap.mode
 				end

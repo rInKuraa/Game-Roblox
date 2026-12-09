@@ -33,6 +33,12 @@ local GATE_DURATIONS_SEC: { number } = table.freeze({
 
 local GATE_LASER_RATIO = 0.82
 local ACTIVE_PRESS_MIN_RATIO = 0.22
+local TRACK_START_X = 0.05
+local TRACK_SPAN_X = 0.90
+
+local function ratioToTrackX(ratio: number): number
+	return TRACK_START_X + ratio * TRACK_SPAN_X
+end
 
 local Flying30mGates: DrillModule = {
 	Id = "Flying30mGates",
@@ -158,22 +164,23 @@ local Flying30mGates: DrillModule = {
 		DrillUiUtil.addCorner(sprintTrack, 0.18, 0)
 		DrillUiUtil.addStroke(sprintTrack, accent, 1.2, 0.45)
 
-		-- Zona toleransi sekitar sinar laser gerbang optik di 0.82
+		-- Zona toleransi dan sinar laser gerbang optik dipetakan lewat ratioToTrackX agar sinkron 1:1 dengan runnerMarker
+		local laserTrackX = ratioToTrackX(GATE_LASER_RATIO)
 		local laserWindowBand = DrillUiUtil.newFrame(
 			sprintTrack,
 			"LaserWindow",
 			UDim2.fromScale(0.09, 1),
-			UDim2.fromScale(GATE_LASER_RATIO - 0.045, 0),
+			UDim2.fromScale(laserTrackX, 0),
 			Palette.Cyan,
 			0.72
 		)
-		local _ = laserWindowBand
+		laserWindowBand.AnchorPoint = Vector2.new(0.5, 0)
 
 		local laserBeam = DrillUiUtil.newFrame(
 			sprintTrack,
 			"OpticalLaserBeam",
 			UDim2.fromScale(0.014, 1.12),
-			UDim2.fromScale(GATE_LASER_RATIO, 0.5),
+			UDim2.fromScale(laserTrackX, 0.5),
 			Palette.Cyan,
 			0
 		)
@@ -186,7 +193,7 @@ local Flying30mGates: DrillModule = {
 			"GateTag",
 			"OPTICAL GATE 1",
 			UDim2.fromScale(0.28, 0.30),
-			UDim2.fromScale(GATE_LASER_RATIO - 0.14, 0.04),
+			UDim2.fromScale(laserTrackX - 0.14, 0.04),
 			Palette.Cyan,
 			Enum.Font.GothamBlack,
 			Enum.TextXAlignment.Center,
@@ -198,7 +205,7 @@ local Flying30mGates: DrillModule = {
 			sprintTrack,
 			"RunnerMarker",
 			UDim2.fromScale(0.055, 0.68),
-			UDim2.fromScale(0.04, 0.5),
+			UDim2.fromScale(ratioToTrackX(0), 0.5),
 			accent,
 			0
 		)
@@ -359,7 +366,7 @@ local Flying30mGates: DrillModule = {
 			if phase == "StartLight" then
 				hud.phaseLabel.Text = "FASE 1 · REAKSI LAMPU START"
 				gateTag.Text = "START BLOCK"
-				runnerMarker.Position = UDim2.fromScale(0.05, 0.5)
+				runnerMarker.Position = UDim2.fromScale(ratioToTrackX(0), 0.5)
 
 				if phaseClock < RED_LIGHT_SEC then
 					lightBulbs[1].BackgroundColor3 = Palette.Red
@@ -412,7 +419,7 @@ local Flying30mGates: DrillModule = {
 				actionButton.Text = "BERSIAP GERBANG 1..."
 				actionButton.BackgroundColor3 = Palette.BgTrack
 				local warmRatio = math.clamp(phaseClock / POST_REACTION_TRANSITION_SEC, 0, 1)
-				runnerMarker.Position = UDim2.fromScale(0.05 + warmRatio * 0.04, 0.5)
+				runnerMarker.Position = UDim2.fromScale(ratioToTrackX(0) + warmRatio * 0.04, 0.5)
 
 				if phaseClock >= POST_REACTION_TRANSITION_SEC then
 					phase = "Gates"
@@ -430,7 +437,7 @@ local Flying30mGates: DrillModule = {
 				gateTag.Text = string.format("GATE %d · %dm", currentGateIndex, currentGateIndex * 6)
 
 				local ratio = math.clamp(gateElapsed / gateDur, 0, 1)
-				runnerMarker.Position = UDim2.fromScale(0.05 + ratio * 0.90, 0.5)
+				runnerMarker.Position = UDim2.fromScale(ratioToTrackX(ratio), 0.5)
 
 				if gatePressed then
 					statusSubLabel.Text =

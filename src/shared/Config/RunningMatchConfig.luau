@@ -155,11 +155,13 @@ local ModeParams = table.freeze({
 		lacticCreepAboveThresholdPerSec = 0.5,
 		curvePenaltyBase = 0.985,
 		curveAgilityBonusScale = 0.015,
+		curveEfficiencyBonusScale = 0.010,
 	}),
 	Sprint = table.freeze({
 		baseTargetSpeedRatio = 1.00,
 		sprintTechBonusScale = 0.05,
 		zeroStaminaSpeedMult = 0.82,
+		zeroStaminaEfficiencyBonusScale = 0.08,
 		accelMult = 1.15,
 		staminaDrainPerSec = 6.8,
 		baseLacticMinPerSec = 11.5,
@@ -167,6 +169,7 @@ local ModeParams = table.freeze({
 		momentumDecayPerSec = 6.0,
 		curvePenaltyBase = 0.94,
 		curveAgilityBonusScale = 0.05,
+		curveEfficiencyBonusScale = 0.03,
 	}),
 	Coupling = table.freeze({
 		slingshotMomentumThreshold = 85,

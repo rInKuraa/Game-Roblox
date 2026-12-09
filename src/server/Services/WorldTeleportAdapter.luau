@@ -21,6 +21,14 @@ type EventType = RunningMatchTypes.EventType
 
 export type ReturnDestination = "Stadium" | "Dorm"
 
+export type RaceRespawnTarget = {
+	eventType: EventType,
+	lane: number,
+	distanceMeters: number,
+}
+
+export type RaceRespawnResolver = (player: Player) -> RaceRespawnTarget?
+
 type SavedMovementState = {
 	walkSpeed: number,
 	jumpPower: number,
@@ -35,11 +43,16 @@ local DEFAULT_WALK_SPEED = 16
 local DEFAULT_JUMP_POWER = 50
 local DEFAULT_JUMP_HEIGHT = 7.2
 local CHARACTER_PART_WAIT_SEC = 5
+local FORCED_RESPAWN_COOLDOWN_SEC = 0.5
 
 local savedMovementByUser: { [number]: SavedMovementState } = {}
 local lockedUsers: { [number]: boolean } = {}
+local activeRaceContextByUser: { [number]: RaceRespawnTarget } = {}
 local pendingReturnByUser: { [number]: ReturnDestination } = {}
 local playerScopes: { [number]: CleanupScope } = {}
+local characterDeathScopes: { [number]: CleanupScope } = {}
+local lastForcedRespawnClockByUser: { [number]: number } = {}
+local raceRespawnResolver: RaceRespawnResolver? = nil
 local isInitialized = false
 local isStarted = false
 
@@ -147,6 +160,10 @@ function WorldTeleportAdapter:SupportsMultiPlace(): boolean
 	return false
 end
 
+function WorldTeleportAdapter:SetRaceRespawnResolver(resolver: RaceRespawnResolver?)
+	raceRespawnResolver = resolver
+end
+
 function WorldTeleportAdapter:GetCharacterHipOffset(player: Player): number
 	local _character, humanoid, rootPart = getCharacterParts(player)
 	if humanoid == nil or rootPart == nil then
@@ -161,6 +178,12 @@ function WorldTeleportAdapter:MovePlayerToEvent(
 	eventType: EventType,
 	lane: number
 ): (boolean, CFrame?, string?)
+	activeRaceContextByUser[player.UserId] = {
+		eventType = eventType,
+		lane = lane,
+		distanceMeters = 0,
+	}
+
 	local character, humanoid, rootPart = getCharacterParts(player)
 	if character == nil or humanoid == nil or rootPart == nil then
 		return false, nil, "NoCharacter"
@@ -205,12 +228,18 @@ function WorldTeleportAdapter:SetRaceCharacterCFrame(
 	lane: number,
 	distanceMeters: number
 ): boolean
+	local userId = player.UserId
+	activeRaceContextByUser[userId] = {
+		eventType = eventType,
+		lane = lane,
+		distanceMeters = distanceMeters,
+	}
+
 	local character, humanoid, rootPart = getCharacterParts(player)
 	if character == nil or humanoid == nil or rootPart == nil then
 		return false
 	end
 
-	local userId = player.UserId
 	if lockedUsers[userId] and not rootPart.Anchored then
 		applyLockToParts(userId, humanoid, rootPart)
 	end
@@ -224,6 +253,7 @@ end
 function WorldTeleportAdapter:UnlockCharacterAfterRace(player: Player): boolean
 	local userId = player.UserId
 	lockedUsers[userId] = nil
+	activeRaceContextByUser[userId] = nil
 	local saved = savedMovementByUser[userId]
 	savedMovementByUser[userId] = nil
 
@@ -244,6 +274,7 @@ function WorldTeleportAdapter:ReturnPlayerToATDC(
 	local userId = player.UserId
 	local targetDestination: ReturnDestination = if destination == "Dorm" then "Dorm" else "Stadium"
 	lockedUsers[userId] = nil
+	activeRaceContextByUser[userId] = nil
 	local saved = savedMovementByUser[userId]
 	savedMovementByUser[userId] = nil
 
@@ -290,7 +321,38 @@ local function handleCharacterRespawned(player: Player, character: Model)
 	end
 
 	if lockedUsers[userId] then
-		applyLockToParts(userId, humanoid, rootPart)
+		local function placeAndLockOnTrack()
+			if not lockedUsers[userId] or player.Parent ~= Players or player.Character ~= character then
+				return
+			end
+			local respawnTarget = if raceRespawnResolver ~= nil
+				then raceRespawnResolver(player)
+				else activeRaceContextByUser[userId]
+			if respawnTarget == nil then
+				respawnTarget = activeRaceContextByUser[userId]
+			end
+
+			applyLockToParts(userId, humanoid, rootPart)
+
+			if respawnTarget ~= nil then
+				local hipOffset = computeCharacterHipOffset(humanoid, rootPart)
+				local laneCFrame = TrackSplineUtil.GetLaneCFrame(
+					respawnTarget.eventType,
+					respawnTarget.lane,
+					respawnTarget.distanceMeters
+				)
+				local targetCFrame = laneCFrame + Vector3.new(0, hipOffset, 0)
+				character:PivotTo(targetCFrame)
+				zeroCharacterVelocity(rootPart)
+			end
+		end
+
+		placeAndLockOnTrack()
+		-- Pastikan penempatan tidak tertimpa teleport bawaan SpawnLocation pada frame respawn berikutnya
+		task.defer(function()
+			task.wait()
+			placeAndLockOnTrack()
+		end)
 		return
 	end
 
@@ -304,6 +366,50 @@ local function handleCharacterRespawned(player: Player, character: Model)
 	end
 end
 
+local function bindCharacterDeath(player: Player, character: Model)
+	local userId = player.UserId
+	local existingScope = characterDeathScopes[userId]
+	if existingScope ~= nil then
+		existingScope:Clean()
+	end
+	local scope = CleanupUtil.New()
+	characterDeathScopes[userId] = scope
+
+	task.spawn(function()
+		local humanoid = character:FindFirstChildOfClass("Humanoid")
+			or character:WaitForChild("Humanoid", CHARACTER_PART_WAIT_SEC)
+		if
+			player.Parent ~= Players
+			or player.Character ~= character
+			or humanoid == nil
+			or not humanoid:IsA("Humanoid")
+			or characterDeathScopes[userId] ~= scope
+		then
+			return
+		end
+
+		scope:Connect(humanoid.Died, function()
+			if not lockedUsers[userId] or player.Parent ~= Players or player.Character ~= character then
+				return
+			end
+			local now = os.clock()
+			local lastRespawn = lastForcedRespawnClockByUser[userId] or 0
+			if (now - lastRespawn) < FORCED_RESPAWN_COOLDOWN_SEC then
+				return
+			end
+			lastForcedRespawnClockByUser[userId] = now
+			-- Segera respawn tanpa menunggu 5 detik Players.RespawnTime agar tubuh mati yang ter-anchor tidak meluncur kaku di lintasan
+			task.defer(function()
+				if player.Parent == Players and lockedUsers[userId] and player.Character == character then
+					pcall(function()
+						player:LoadCharacter()
+					end)
+				end
+			end)
+		end)
+	end)
+end
+
 local function trackPlayerRespawn(player: Player)
 	local userId = player.UserId
 	local existingScope = playerScopes[userId]
@@ -313,8 +419,12 @@ local function trackPlayerRespawn(player: Player)
 	local scope = CleanupUtil.New()
 	playerScopes[userId] = scope
 	scope:Connect(player.CharacterAdded, function(character: Model)
+		bindCharacterDeath(player, character)
 		task.spawn(handleCharacterRespawned, player, character)
 	end)
+	if player.Character ~= nil then
+		bindCharacterDeath(player, player.Character)
+	end
 end
 
 function WorldTeleportAdapter:Init()
@@ -339,7 +449,14 @@ function WorldTeleportAdapter:Start()
 		local userId = player.UserId
 		savedMovementByUser[userId] = nil
 		lockedUsers[userId] = nil
+		activeRaceContextByUser[userId] = nil
 		pendingReturnByUser[userId] = nil
+		lastForcedRespawnClockByUser[userId] = nil
+		local deathScope = characterDeathScopes[userId]
+		if deathScope ~= nil then
+			deathScope:Clean()
+			characterDeathScopes[userId] = nil
+		end
 		local scope = playerScopes[userId]
 		if scope ~= nil then
 			scope:Clean()

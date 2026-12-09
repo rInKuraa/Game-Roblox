@@ -293,6 +293,13 @@ local function refreshView()
 	guiRefs.emptyState.Visible = visibleRows == 0
 end
 
+local function invokeRemoteSafe(remoteName: Remotes.RemoteFunctionName, payload: any): (boolean, any)
+	return pcall(function()
+		local remoteFn = Remotes.GetFunction(remoteName)
+		return remoteFn:InvokeServer(payload)
+	end)
+end
+
 local function handleConsumeRequest(itemId: string)
 	if activeItemInFlight ~= nil then
 		return
@@ -311,13 +318,10 @@ local function handleConsumeRequest(itemId: string)
 	refreshView()
 
 	task.spawn(function()
-		local consumeFn = Remotes.GetFunction("ConsumeFoodItem")
 		local requestPayload: ConsumeFoodItemRequest = {
 			itemId = itemId,
 		}
-		local ok, rawResponse = pcall(function()
-			return consumeFn:InvokeServer(requestPayload)
-		end)
+		local ok, rawResponse = invokeRemoteSafe("ConsumeFoodItem", requestPayload)
 
 		activeItemInFlight = nil
 		refreshView()

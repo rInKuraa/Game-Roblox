@@ -300,6 +300,34 @@ local function attachBotBillboard(head: BasePart, agent: BotAgent)
 	subLabel.Parent = billboard
 end
 
+local DEFAULT_R15_RUN_ANIM_ID = "rbxassetid://507767714"
+local DEFAULT_R15_IDLE_ANIM_ID = "rbxassetid://507766388"
+local DEFAULT_R6_RUN_ANIM_ID = "rbxassetid://180426354"
+local DEFAULT_R6_IDLE_ANIM_ID = "rbxassetid://180435571"
+
+local function attachBotRaceAnimations(rig: Model, rigType: Enum.HumanoidRigType)
+	local existing = rig:FindFirstChild("RaceAnimations")
+	if existing ~= nil then
+		existing:Destroy()
+	end
+
+	local folder = Instance.new("Folder")
+	folder.Name = "RaceAnimations"
+	folder.Parent = rig
+
+	local isR6 = rigType == Enum.HumanoidRigType.R6
+
+	local runAnim = Instance.new("Animation")
+	runAnim.Name = "Run"
+	runAnim.AnimationId = if isR6 then DEFAULT_R6_RUN_ANIM_ID else DEFAULT_R15_RUN_ANIM_ID
+	runAnim.Parent = folder
+
+	local idleAnim = Instance.new("Animation")
+	idleAnim.Name = "Idle"
+	idleAnim.AnimationId = if isR6 then DEFAULT_R6_IDLE_ANIM_ID else DEFAULT_R15_IDLE_ANIM_ID
+	idleAnim.Parent = folder
+end
+
 local function buildBotRig(agent: BotAgent, eventType: EventType, lobbyId: string): (Model, number)
 	local jerseyColor = LANE_JERSEY_COLORS[agent.lane] or Color3.fromRGB(100, 116, 139)
 
@@ -355,6 +383,7 @@ local function buildBotRig(agent: BotAgent, eventType: EventType, lobbyId: strin
 			local animator = Instance.new("Animator")
 			animator.Parent = humanoid
 		end
+		attachBotRaceAnimations(rig, humanoid.RigType)
 	end
 
 	local animateScript = rig:FindFirstChild("Animate")

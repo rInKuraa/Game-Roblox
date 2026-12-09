@@ -32,6 +32,9 @@ local KEY_PREFIX = "Player_"
 local CURRENT_SCHEMA_VERSION = 1
 local SESSION_LOCK_EXPIRY_SEC = 300
 local MAX_LOAD_RETRIES = 3
+local MAX_SAVE_RETRIES = 3
+local SAVE_RETRY_BASE_BACKOFF_SEC = 0.5
+local REJOIN_WAIT_TIMEOUT_SEC = 20
 local AUTO_SAVE_INTERVAL_SEC = 120
 local AUTO_SAVE_JITTER_MAX_SEC = 15
 local AUTO_SAVE_POLL_SEC = 5
@@ -46,8 +49,11 @@ local mockStoreData: { [string]: any } = {}
 local mockNoticeLogged = false
 
 local loadedProfiles: { [number]: PlayerProfile } = {}
+local loadedPlayers: { [number]: Player } = {}
 local loadingUsers: { [number]: boolean } = {}
+local loadingPlayers: { [number]: Player } = {}
 local savingUsers: { [number]: boolean } = {}
+local releasingUsers: { [number]: boolean } = {}
 local lastPlayTimeSyncClock: { [number]: number } = {}
 local nextAutoSaveClock: { [number]: number } = {}
 
@@ -481,9 +487,11 @@ local function releaseLockOnly(userId: number)
 	end)
 end
 
-local function saveProfileInternal(userId: number, releaseLock: boolean): boolean
-	local profile = loadedProfiles[userId]
-	if profile == nil then
+local function saveProfileInternal(userId: number, isReleasing: boolean): boolean
+	if loadedProfiles[userId] == nil then
+		return false
+	end
+	if not isReleasing and (releasingUsers[userId] or isShuttingDown) then
 		return false
 	end
 
@@ -495,43 +503,116 @@ local function saveProfileInternal(userId: number, releaseLock: boolean): boolea
 		return false
 	end
 
-	savingUsers[userId] = true
-	syncPlayTimeDelta(userId, profile)
-	refreshDerivedCareerFields(profile)
-	trimTransactionLog(profile)
-
-	local nowTimestamp = os.time()
-	if releaseLock then
-		profile.meta.sessionLockId = nil
-		profile.meta.sessionLockTime = nil
-	else
-		profile.meta.sessionLockId = SERVER_SESSION_ID
-		profile.meta.sessionLockTime = nowTimestamp
+	-- Baca ulang profil setelah keluar dari antrean mutex agar AutoSave tidak menulis sesi yang sudah dilepas.
+	local profile = loadedProfiles[userId]
+	if profile == nil then
+		return false
+	end
+	if not isReleasing then
+		local ownerPlayer = loadedPlayers[userId]
+		if releasingUsers[userId] or isShuttingDown or ownerPlayer == nil or ownerPlayer.Parent ~= Players then
+			return false
+		end
 	end
 
-	local snapshotToWrite = cloneProfile(profile)
+	savingUsers[userId] = true
 	local key = getStoreKey(userId)
 
-	local ok, resultOrErr = updateStoreAsync(key, function(rawOld: any): any?
-		if type(rawOld) == "table" and type(rawOld.meta) == "table" then
-			local existingLockId = readOptionalString(rawOld.meta.sessionLockId)
-			local existingLockTime = readOptionalNumber(rawOld.meta.sessionLockTime) or 0
+	local saveSucceeded = false
+	local lockStolen = false
+	local stolenByLockId: string? = nil
+	local abortedByRelease = false
+	local lastErr: any = nil
+
+	for attempt = 1, MAX_SAVE_RETRIES do
+		if not isReleasing then
+			local ownerPlayer = loadedPlayers[userId]
 			if
-				existingLockId ~= nil
-				and existingLockId ~= SERVER_SESSION_ID
-				and (nowTimestamp - existingLockTime) < SESSION_LOCK_EXPIRY_SEC
+				releasingUsers[userId]
+				or isShuttingDown
+				or loadedProfiles[userId] ~= profile
+				or ownerPlayer == nil
+				or ownerPlayer.Parent ~= Players
 			then
-				-- Server lain sedang memegang lock aktif; batalkan penimpaan.
-				return nil
+				abortedByRelease = true
+				break
 			end
 		end
-		return snapshotToWrite
-	end)
+
+		syncPlayTimeDelta(userId, profile)
+		refreshDerivedCareerFields(profile)
+		trimTransactionLog(profile)
+
+		local attemptTimestamp = os.time()
+		if isReleasing then
+			profile.meta.sessionLockId = nil
+			profile.meta.sessionLockTime = nil
+		else
+			profile.meta.sessionLockId = SERVER_SESSION_ID
+			profile.meta.sessionLockTime = attemptTimestamp
+		end
+
+		local snapshotToWrite = cloneProfile(profile)
+		lockStolen = false
+		stolenByLockId = nil
+
+		local ok, resultOrErr = updateStoreAsync(key, function(rawOld: any): any?
+			lockStolen = false
+			stolenByLockId = nil
+			if type(rawOld) == "table" and type(rawOld.meta) == "table" then
+				local existingLockId = readOptionalString(rawOld.meta.sessionLockId)
+				local existingLockTime = readOptionalNumber(rawOld.meta.sessionLockTime) or 0
+				if
+					existingLockId ~= nil
+					and existingLockId ~= SERVER_SESSION_ID
+					and (attemptTimestamp - existingLockTime) < SESSION_LOCK_EXPIRY_SEC
+				then
+					-- Server lain sedang memegang lock aktif; batalkan penimpaan.
+					lockStolen = true
+					stolenByLockId = existingLockId
+					return nil
+				end
+			end
+			return snapshotToWrite
+		end)
+
+		if lockStolen then
+			warn(
+				string.format(
+					"[PlayerDataService] Lock theft terdeteksi saat menyimpan profil UserId %d (lock aktif dipegang server '%s'); penyimpanan dibatalkan.",
+					userId,
+					tostring(stolenByLockId)
+				)
+			)
+			break
+		end
+
+		if ok then
+			saveSucceeded = true
+			break
+		end
+
+		lastErr = resultOrErr
+		if attempt < MAX_SAVE_RETRIES then
+			task.wait(SAVE_RETRY_BASE_BACKOFF_SEC * attempt)
+		end
+	end
 
 	savingUsers[userId] = nil
 
-	if not ok then
-		warn(string.format("[PlayerDataService] Gagal menyimpan profil UserId %d: %s", userId, tostring(resultOrErr)))
+	if abortedByRelease or lockStolen then
+		return false
+	end
+
+	if not saveSucceeded then
+		warn(
+			string.format(
+				"[PlayerDataService] Gagal menyimpan profil UserId %d setelah %d percobaan: %s",
+				userId,
+				MAX_SAVE_RETRIES,
+				tostring(lastErr)
+			)
+		)
 		return false
 	end
 
@@ -555,26 +636,37 @@ function PlayerDataService:CloneProfile(profile: PlayerProfile): PlayerProfile
 end
 
 function PlayerDataService:GetProfile(player: Player): PlayerProfile?
-	return loadedProfiles[player.UserId]
+	local userId = player.UserId
+	if loadedPlayers[userId] ~= player then
+		return nil
+	end
+	return loadedProfiles[userId]
 end
 
 function PlayerDataService:WaitForProfile(player: Player, timeoutSec: number?): PlayerProfile?
 	local userId = player.UserId
-	local existing = loadedProfiles[userId]
-	if existing ~= nil then
-		return existing
+	if loadedPlayers[userId] == player and loadedProfiles[userId] ~= nil then
+		return loadedProfiles[userId]
 	end
 
 	local deadline = os.clock() + (timeoutSec or DEFAULT_WAIT_TIMEOUT_SEC)
-	while loadedProfiles[userId] == nil and player.Parent == Players and os.clock() < deadline do
+	while
+		(loadedPlayers[userId] ~= player or loadedProfiles[userId] == nil)
+		and player.Parent == Players
+		and not isShuttingDown
+		and os.clock() < deadline
+	do
 		task.wait(0.05)
 	end
 
+	if loadedPlayers[userId] ~= player then
+		return nil
+	end
 	return loadedProfiles[userId]
 end
 
 function PlayerDataService:PushProfileUpdate(player: Player, kind: ProfileUpdateKind?)
-	if player.Parent ~= Players then
+	if player.Parent ~= Players or loadedPlayers[player.UserId] ~= player then
 		return
 	end
 	local profile = loadedProfiles[player.UserId]
@@ -590,7 +682,11 @@ function PlayerDataService:PushProfileUpdate(player: Player, kind: ProfileUpdate
 end
 
 function PlayerDataService:ModifyProfile(player: Player, mutator: (profile: PlayerProfile) -> ()): boolean
-	local profile = loadedProfiles[player.UserId]
+	local userId = player.UserId
+	if loadedPlayers[userId] ~= player then
+		return false
+	end
+	local profile = loadedProfiles[userId]
 	if profile == nil then
 		return false
 	end
@@ -603,6 +699,9 @@ function PlayerDataService:ModifyProfile(player: Player, mutator: (profile: Play
 end
 
 function PlayerDataService:SaveNow(player: Player): boolean
+	if loadedPlayers[player.UserId] ~= player then
+		return false
+	end
 	return saveProfileInternal(player.UserId, false)
 end
 
@@ -610,7 +709,7 @@ function PlayerDataService:OnProfileLoaded(callback: ProfileLoadedCallback): () 
 	table.insert(profileLoadedListeners, callback)
 	for _, player in Players:GetPlayers() do
 		local profile = loadedProfiles[player.UserId]
-		if profile ~= nil then
+		if profile ~= nil and loadedPlayers[player.UserId] == player then
 			task.spawn(callback, player, profile)
 		end
 	end
@@ -633,13 +732,88 @@ function PlayerDataService:OnProfileReleasing(callback: ProfileReleasingCallback
 	end
 end
 
+local function releaseAndSavePlayer(userId: number, playerOpt: Player?)
+	if releasingUsers[userId] then
+		return
+	end
+
+	local profile = loadedProfiles[userId]
+	if profile == nil then
+		return
+	end
+
+	releasingUsers[userId] = true
+
+	local targetPlayer = playerOpt or loadedPlayers[userId] or Players:GetPlayerByUserId(userId)
+	if targetPlayer ~= nil then
+		for _, callback in profileReleasingListeners do
+			local ok, err = pcall(callback, targetPlayer, profile)
+			if not ok then
+				warn(string.format("[PlayerDataService] Error pada OnProfileReleasing: %s", tostring(err)))
+			end
+		end
+	end
+
+	saveProfileInternal(userId, true)
+
+	if loadedProfiles[userId] == profile then
+		loadedProfiles[userId] = nil
+		loadedPlayers[userId] = nil
+		lastPlayTimeSyncClock[userId] = nil
+		nextAutoSaveClock[userId] = nil
+	end
+
+	releasingUsers[userId] = nil
+end
+
 local function loadPlayerProfile(player: Player)
 	local userId = player.UserId
-	if loadedProfiles[userId] ~= nil or loadingUsers[userId] or isShuttingDown then
+	if isShuttingDown or player.Parent ~= Players then
+		return
+	end
+	if loadedPlayers[userId] == player and loadedProfiles[userId] ~= nil then
+		return
+	end
+	if loadingPlayers[userId] == player then
+		return
+	end
+
+	-- Antrekan rapid rejoin hingga proses load/save/cleanup sesi sebelumnya untuk userId ini selesai.
+	local waitDeadline = os.clock() + REJOIN_WAIT_TIMEOUT_SEC
+	while
+		(
+			loadingUsers[userId]
+			or releasingUsers[userId]
+			or savingUsers[userId]
+			or (loadedProfiles[userId] ~= nil and loadedPlayers[userId] ~= player)
+		)
+		and player.Parent == Players
+		and not isShuttingDown
+		and os.clock() < waitDeadline
+	do
+		task.wait(0.05)
+	end
+
+	if player.Parent ~= Players or isShuttingDown then
+		return
+	end
+	if loadedPlayers[userId] == player and loadedProfiles[userId] ~= nil then
+		return
+	end
+	if loadingPlayers[userId] == player then
+		return
+	end
+	if loadingUsers[userId] or releasingUsers[userId] or savingUsers[userId] or loadedProfiles[userId] ~= nil then
+		if player.Parent == Players then
+			player:Kick(
+				"Sesi sebelumnya masih dalam proses penyimpanan. Silakan masuk kembali beberapa saat lagi."
+			)
+		end
 		return
 	end
 
 	loadingUsers[userId] = true
+	loadingPlayers[userId] = player
 	local key = getStoreKey(userId)
 	local loadedProfile: PlayerProfile? = nil
 
@@ -652,6 +826,7 @@ local function loadPlayerProfile(player: Player)
 		local nowTimestamp = os.time()
 
 		local ok, result = updateStoreAsync(key, function(rawOld: any): any?
+			lockConflict = false
 			if type(rawOld) == "table" and type(rawOld.meta) == "table" then
 				local existingLockId = readOptionalString(rawOld.meta.sessionLockId)
 				local existingLockTime = readOptionalNumber(rawOld.meta.sessionLockTime) or 0
@@ -683,9 +858,9 @@ local function loadPlayerProfile(player: Player)
 		end
 	end
 
-	loadingUsers[userId] = nil
-
 	if loadedProfile == nil then
+		loadingUsers[userId] = nil
+		loadingPlayers[userId] = nil
 		if player.Parent == Players then
 			player:Kick(
 				"Gagal memuat profil atlet (sesi masih terkunci di server lain atau DataStore sibuk). Silakan masuk kembali beberapa saat lagi."
@@ -696,12 +871,17 @@ local function loadPlayerProfile(player: Player)
 
 	if player.Parent ~= Players or isShuttingDown then
 		releaseLockOnly(userId)
+		loadingUsers[userId] = nil
+		loadingPlayers[userId] = nil
 		return
 	end
 
 	loadedProfiles[userId] = loadedProfile
+	loadedPlayers[userId] = player
 	lastPlayTimeSyncClock[userId] = os.clock()
 	nextAutoSaveClock[userId] = os.clock() + AUTO_SAVE_INTERVAL_SEC + math.random(0, AUTO_SAVE_JITTER_MAX_SEC)
+	loadingUsers[userId] = nil
+	loadingPlayers[userId] = nil
 
 	PlayerDataService:PushProfileUpdate(player, "Hydrated")
 
@@ -712,51 +892,56 @@ end
 
 local function handlePlayerRemoving(player: Player)
 	local userId = player.UserId
-	Remotes.ClearPlayerRateLimits(userId)
-
-	local profile = loadedProfiles[userId]
-	if profile == nil then
+	local activePlayer = loadedPlayers[userId]
+	if activePlayer ~= nil and activePlayer ~= player then
 		return
 	end
 
-	for _, callback in profileReleasingListeners do
-		local ok, err = pcall(callback, player, profile)
-		if not ok then
-			warn(string.format("[PlayerDataService] Error pada OnProfileReleasing: %s", tostring(err)))
-		end
-	end
-
-	saveProfileInternal(userId, true)
-
-	loadedProfiles[userId] = nil
-	lastPlayTimeSyncClock[userId] = nil
-	nextAutoSaveClock[userId] = nil
+	Remotes.ClearPlayerRateLimits(userId)
+	releaseAndSavePlayer(userId, player)
 end
 
 local function handleBindToClose()
 	isShuttingDown = true
 
+	local userIdSet: { [number]: boolean } = {}
 	local activeUserIds: { number } = {}
+	local function collectUserId(userId: number)
+		if not userIdSet[userId] then
+			userIdSet[userId] = true
+			table.insert(activeUserIds, userId)
+		end
+	end
+
 	for userId in pairs(loadedProfiles) do
-		table.insert(activeUserIds, userId)
+		collectUserId(userId)
+	end
+	for userId in pairs(releasingUsers) do
+		collectUserId(userId)
+	end
+	for userId in pairs(savingUsers) do
+		collectUserId(userId)
 	end
 
 	if #activeUserIds == 0 then
 		return
 	end
 
+	local deadline = os.clock() + BIND_TO_CLOSE_TIMEOUT_SEC
 	local remaining = #activeUserIds
 	for _, userId in activeUserIds do
 		task.spawn(function()
-			saveProfileInternal(userId, true)
-			loadedProfiles[userId] = nil
-			lastPlayTimeSyncClock[userId] = nil
-			nextAutoSaveClock[userId] = nil
+			if loadedProfiles[userId] ~= nil and not releasingUsers[userId] then
+				releaseAndSavePlayer(userId, loadedPlayers[userId] or Players:GetPlayerByUserId(userId))
+			else
+				while (releasingUsers[userId] or savingUsers[userId]) and os.clock() < deadline do
+					task.wait(0.05)
+				end
+			end
 			remaining -= 1
 		end)
 	end
 
-	local deadline = os.clock() + BIND_TO_CLOSE_TIMEOUT_SEC
 	while remaining > 0 and os.clock() < deadline do
 		task.wait(0.1)
 	end
@@ -778,7 +963,7 @@ local function startAutoSaveLoop()
 						+ AUTO_SAVE_INTERVAL_SEC
 						+ math.random(0, AUTO_SAVE_JITTER_MAX_SEC)
 					task.spawn(function()
-						if loadedProfiles[userId] ~= nil and not isShuttingDown then
+						if loadedProfiles[userId] ~= nil and not releasingUsers[userId] and not isShuttingDown then
 							saveProfileInternal(userId, false)
 						end
 					end)

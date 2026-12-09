@@ -16,11 +16,13 @@ local ConditionConfig = require(Shared.Config.ConditionConfig)
 local FoodCatalog = require(Shared.Config.FoodCatalog)
 local TimeConfig = require(Shared.Config.TimeConfig)
 local PlayerProfileTypes = require(Shared.Types.PlayerProfileTypes)
+local CleanupUtil = require(Shared.Util.CleanupUtil)
 local FormulaPreviewUtil = require(Shared.Util.FormulaPreviewUtil)
 local MathUtil = require(Shared.Util.MathUtil)
 
 local ProfileSyncController = require(script.Parent.ProfileSyncController)
 
+type CleanupScope = CleanupUtil.CleanupScope
 type PlayerProfile = PlayerProfileTypes.PlayerProfile
 type ConditionTier = PlayerProfileTypes.ConditionTier
 
@@ -52,6 +54,9 @@ type HudRefs = {
 	hungerValue: TextLabel,
 	alertStrip: Frame,
 	alertLabel: TextLabel,
+	toastGui: ScreenGui,
+	toastRoot: Frame,
+	toastUiScale: UIScale,
 	toastFrame: Frame,
 	toastAccent: Frame,
 	toastTitle: TextLabel,
@@ -100,6 +105,7 @@ local PAUSE_LABELS: { [string]: string } = table.freeze({
 	InRecovery = "JEDA · PEMULIHAN",
 })
 
+local TOAST_DISPLAY_ORDER = 40
 local TOAST_DURATION_SEC = 4.5
 local TOAST_SHOWN_Y_WIDE = 10
 local TOAST_SHOWN_Y_COMPACT = 112
@@ -109,10 +115,11 @@ local BAR_WIDTH_PIXELS = 224
 
 local localPlayer = Players.LocalPlayer
 
+local hudScope: CleanupScope = CleanupUtil.New()
+local cameraViewportScope: CleanupScope = CleanupUtil.New()
 local refs: HudRefs? = nil
 local inventoryHandler: (() -> ())? = nil
 local lastProfile: PlayerProfile? = nil
-local cameraViewportConn: RBXScriptConnection? = nil
 local currentToastShownY = TOAST_SHOWN_Y_WIDE
 local hasClockBase = false
 local clockBaseSec = 0
@@ -352,6 +359,8 @@ local function applyViewportScale(hud: HudRefs)
 	local scale = computeHudScale(viewport)
 	hud.uiScale.Scale = scale
 	hud.root.Size = UDim2.fromScale(1 / scale, 1 / scale)
+	hud.toastUiScale.Scale = scale
+	hud.toastRoot.Size = UDim2.fromScale(1 / scale, 1 / scale)
 	local effectiveWidth = viewport.X / scale
 	currentToastShownY = if effectiveWidth < 940 then TOAST_SHOWN_Y_COMPACT else TOAST_SHOWN_Y_WIDE
 	if hud.toastFrame.Visible then
@@ -447,11 +456,18 @@ local function buildDrawer(
 end
 
 local function buildHud(onToggleProfile: () -> (), onInventory: () -> ()): HudRefs
+	hudScope:Clean()
+	cameraViewportScope:Clean()
+
 	local playerGui = localPlayer:WaitForChild("PlayerGui")
 
 	local existing = playerGui:FindFirstChild("ATDCExplorationHud")
 	if existing ~= nil then
 		existing:Destroy()
+	end
+	local existingToastGui = playerGui:FindFirstChild("ToastGui")
+	if existingToastGui ~= nil then
+		existingToastGui:Destroy()
 	end
 
 	local screenGui = Instance.new("ScreenGui")
@@ -461,6 +477,7 @@ local function buildHud(onToggleProfile: () -> (), onInventory: () -> ()): HudRe
 	screenGui.ScreenInsets = Enum.ScreenInsets.CoreUISafeInsets
 	screenGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
 	screenGui.DisplayOrder = 5
+	hudScope:AddInstance(screenGui)
 
 	local root = newFrame(screenGui, "Root", UDim2.fromScale(1, 1), UDim2.fromOffset(0, 0), COLOR_PANEL, 1)
 	local uiScale = Instance.new("UIScale")
@@ -608,8 +625,22 @@ local function buildHud(onToggleProfile: () -> (), onInventory: () -> ()): HudRe
 	)
 	alertLabel.TextWrapped = true
 
+	-- ScreenGui terpisah untuk toast agar selalu tampil di atas ProfileDrawer dan seluruh modal UI
+	local toastGui = Instance.new("ScreenGui")
+	toastGui.Name = "ToastGui"
+	toastGui.ResetOnSpawn = false
+	toastGui.IgnoreGuiInset = false
+	toastGui.ScreenInsets = Enum.ScreenInsets.CoreUISafeInsets
+	toastGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+	toastGui.DisplayOrder = TOAST_DISPLAY_ORDER
+	hudScope:AddInstance(toastGui)
+
+	local toastRoot = newFrame(toastGui, "ToastRoot", UDim2.fromScale(1, 1), UDim2.fromOffset(0, 0), COLOR_PANEL, 1)
+	local toastUiScale = Instance.new("UIScale")
+	toastUiScale.Parent = toastRoot
+
 	-- Toast tengah-atas
-	local toastFrame = newFrame(root, "Toast", UDim2.fromOffset(360, 74), TOAST_HIDDEN_POSITION, COLOR_PANEL, 0.05)
+	local toastFrame = newFrame(toastRoot, "Toast", UDim2.fromOffset(360, 74), TOAST_HIDDEN_POSITION, COLOR_PANEL, 0.05)
 	toastFrame.AnchorPoint = Vector2.new(0.5, 0)
 	toastFrame.Visible = false
 	toastFrame.ZIndex = 30
@@ -648,6 +679,7 @@ local function buildHud(onToggleProfile: () -> (), onInventory: () -> ()): HudRe
 	local drawer, generalValues, mainRows, runningRows = buildDrawer(screenGui, onToggleProfile)
 
 	screenGui.Parent = playerGui
+	toastGui.Parent = playerGui
 
 	return {
 		screenGui = screenGui,
@@ -670,6 +702,9 @@ local function buildHud(onToggleProfile: () -> (), onInventory: () -> ()): HudRe
 		hungerValue = hungerValue,
 		alertStrip = alertStrip,
 		alertLabel = alertLabel,
+		toastGui = toastGui,
+		toastRoot = toastRoot,
+		toastUiScale = toastUiScale,
 		toastFrame = toastFrame,
 		toastAccent = toastAccent,
 		toastTitle = toastTitle,
@@ -955,29 +990,29 @@ function HudController:Init()
 	refs = hud
 
 	local function bindCameraScale()
-		if cameraViewportConn ~= nil then
-			cameraViewportConn:Disconnect()
-			cameraViewportConn = nil
-		end
+		cameraViewportScope:Clean()
 		applyViewportScale(hud)
 		local camera = Workspace.CurrentCamera
 		if camera ~= nil then
-			cameraViewportConn = camera:GetPropertyChangedSignal("ViewportSize"):Connect(function()
+			cameraViewportScope:Connect(camera:GetPropertyChangedSignal("ViewportSize"), function()
 				applyViewportScale(hud)
 			end)
 		end
 	end
+	hudScope:AddCallback(function()
+		cameraViewportScope:Clean()
+	end)
 	bindCameraScale()
-	Workspace:GetPropertyChangedSignal("CurrentCamera"):Connect(bindCameraScale)
+	hudScope:Connect(Workspace:GetPropertyChangedSignal("CurrentCamera"), bindCameraScale)
 
 	for _, attributeName in { "ClockSecondsInDay", "CareerDaysElapsed", "ClockPaused", "ActivityState" } do
-		localPlayer:GetAttributeChangedSignal(attributeName):Connect(function()
+		hudScope:Connect(localPlayer:GetAttributeChangedSignal(attributeName), function()
 			rebaseClock()
 			renderClock()
 		end)
 	end
 
-	UserInputService.InputBegan:Connect(function(input: InputObject, gameProcessed: boolean)
+	hudScope:Connect(UserInputService.InputBegan, function(input: InputObject, gameProcessed: boolean)
 		if gameProcessed then
 			return
 		end
