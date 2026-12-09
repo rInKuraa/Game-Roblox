@@ -4,9 +4,11 @@
 -- menampilkan 4 menu FoodCatalog, pemilih kuantitas 1..20, saldo Cash real-time, serta tombol cepat ke Inventory.
 -- Responsif PC & Mobile; otomatis tertutup jika pemain menjauh dari konter atau meninggalkan status EverydayATDC.
 
+local ContextActionService = game:GetService("ContextActionService")
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local UserInputService = game:GetService("UserInputService")
+local Workspace = game:GetService("Workspace")
 
 local Shared = ReplicatedStorage.Shared
 local EconomyConfig = require(Shared.Config.EconomyConfig)
@@ -14,13 +16,16 @@ local FoodCatalog = require(Shared.Config.FoodCatalog)
 local Remotes = require(Shared.Net.Remotes)
 local NetworkTypes = require(Shared.Types.NetworkTypes)
 local PlayerProfileTypes = require(Shared.Types.PlayerProfileTypes)
+local CleanupUtil = require(Shared.Util.CleanupUtil)
 
 local FeedbackController = require(script.Parent.FeedbackController)
 local HudController = require(script.Parent.HudController)
 local InteractionController = require(script.Parent.InteractionController)
 local InventoryGuiController = require(script.Parent.InventoryGuiController)
+local PostMatchSummaryController = require(script.Parent.PostMatchSummaryController)
 local ProfileSyncController = require(script.Parent.ProfileSyncController)
 
+type CleanupScope = CleanupUtil.CleanupScope
 type FoodItemDefinition = FoodCatalog.FoodItemDefinition
 type InteractionContext = InteractionController.InteractionContext
 type PlayerProfile = PlayerProfileTypes.PlayerProfile
@@ -29,7 +34,14 @@ type PurchaseFoodItemResponse = NetworkTypes.PurchaseFoodItemResponse
 
 type CatalogRowRefs = {
 	itemId: string,
+	card: Frame,
+	nameLabel: TextLabel,
+	unitPriceLabel: TextLabel,
+	ownedPill: Frame,
 	ownedLabel: TextLabel,
+	descLabel: TextLabel,
+	effectsLabel: TextLabel,
+	qtyBox: Frame,
 	qtyLabel: TextLabel,
 	minusButton: TextButton,
 	plusButton: TextButton,
@@ -41,7 +53,16 @@ type FoodCourtGuiRefs = {
 	screenGui: ScreenGui,
 	root: Frame,
 	modal: Frame,
+	modalSizeConstraint: UISizeConstraint,
+	titleLabel: TextLabel,
+	cashPill: Frame,
 	cashLabel: TextLabel,
+	closeButton: TextButton,
+	subtitleLabel: TextLabel,
+	scroller: ScrollingFrame,
+	footer: Frame,
+	footerHint: TextLabel,
+	openInventoryButton: TextButton,
 	rowsById: { [string]: CatalogRowRefs },
 }
 
@@ -60,6 +81,9 @@ local COLOR_DISABLED = Color3.fromRGB(51, 65, 85)
 
 local AUTO_CLOSE_EXTRA_STUDS = 4
 local RANGE_POLL_INTERVAL_SEC = 0.35
+local PORTRAIT_WIDTH_THRESHOLD_PX = 410
+local CLOSE_ACTION_NAME = "ProAthlete_FoodCourtClose"
+local CLOSE_ACTION_PRIORITY = Enum.ContextActionPriority.High.Value + 120
 
 local ERROR_MESSAGES: { [string]: string } = table.freeze({
 	InvalidState = "Pembelian hanya tersedia saat eksplorasi ATDC.",
@@ -77,6 +101,8 @@ local ERROR_MESSAGES: { [string]: string } = table.freeze({
 local localPlayer = Players.LocalPlayer
 
 local refs: FoodCourtGuiRefs? = nil
+local modalOpenScope: CleanupScope = CleanupUtil.New()
+local viewportScope: CleanupScope = CleanupUtil.New()
 local lastProfile: PlayerProfile? = nil
 local selectedQuantities: { [string]: number } = {}
 local activeAnchorPart: BasePart? = nil
@@ -374,7 +400,7 @@ local function buildGui(onClose: () -> (), onOpenInventory: () -> ()): FoodCourt
 	addStroke(modal, COLOR_ORANGE, 1.5, 0.25)
 
 	-- Header
-	newLabel(
+	local titleLabel = newLabel(
 		modal,
 		"Title",
 		"KANTIN NUTRISI ATDC",
@@ -412,7 +438,7 @@ local function buildGui(onClose: () -> (), onOpenInventory: () -> ()): FoodCourt
 	)
 	closeButton.Activated:Connect(onClose)
 
-	newLabel(
+	local subtitleLabel = newLabel(
 		modal,
 		"Subtitle",
 		"Pilih jumlah (1–20) lalu beli. Stok tersimpan di Inventory tanpa batas & tanpa kedaluwarsa.",
@@ -423,6 +449,7 @@ local function buildGui(onClose: () -> (), onOpenInventory: () -> ()): FoodCourt
 		Enum.Font.GothamMedium,
 		Enum.TextXAlignment.Left
 	)
+	subtitleLabel.TextWrapped = true
 
 	-- Katalog scrollable
 	local scroller = Instance.new("ScrollingFrame")
@@ -456,7 +483,7 @@ local function buildGui(onClose: () -> (), onOpenInventory: () -> ()): FoodCourt
 		addCorner(card, 10)
 		addStroke(card, COLOR_ORANGE, 1, 0.65)
 
-		newLabel(
+		local nameLabel = newLabel(
 			card,
 			"Name",
 			itemDef.displayName,
@@ -468,7 +495,7 @@ local function buildGui(onClose: () -> (), onOpenInventory: () -> ()): FoodCourt
 			Enum.TextXAlignment.Left
 		)
 
-		newLabel(
+		local unitPriceLabel = newLabel(
 			card,
 			"UnitPrice",
 			string.format("$%d / item", itemDef.price),
@@ -509,7 +536,7 @@ local function buildGui(onClose: () -> (), onOpenInventory: () -> ()): FoodCourt
 		)
 		descLabel.TextTruncate = Enum.TextTruncate.AtEnd
 
-		newLabel(
+		local effectsLabel = newLabel(
 			card,
 			"Effects",
 			formatItemEffects(itemDef),
@@ -520,6 +547,7 @@ local function buildGui(onClose: () -> (), onOpenInventory: () -> ()): FoodCourt
 			Enum.Font.GothamBold,
 			Enum.TextXAlignment.Left
 		)
+		effectsLabel.TextTruncate = Enum.TextTruncate.AtEnd
 
 		-- Baris kontrol jumlah + tombol beli (target sentuh >= 48px ramah jempol Mobile)
 		local minusButton = newButton(
@@ -595,7 +623,14 @@ local function buildGui(onClose: () -> (), onOpenInventory: () -> ()): FoodCourt
 
 		rowsById[itemId] = {
 			itemId = itemId,
+			card = card,
+			nameLabel = nameLabel,
+			unitPriceLabel = unitPriceLabel,
+			ownedPill = ownedPill,
 			ownedLabel = ownedLabel,
+			descLabel = descLabel,
+			effectsLabel = effectsLabel,
+			qtyBox = qtyBox,
 			qtyLabel = qtyLabel,
 			minusButton = minusButton,
 			plusButton = plusButton,
@@ -606,7 +641,7 @@ local function buildGui(onClose: () -> (), onOpenInventory: () -> ()): FoodCourt
 
 	-- Footer
 	local footer = newFrame(modal, "Footer", UDim2.new(1, -32, 0, 50), UDim2.new(0, 16, 1, -56), COLOR_PANEL, 1)
-	newLabel(
+	local footerHint = newLabel(
 		footer,
 		"FooterHint",
 		"Transaksi divalidasi server secara atomik.",
@@ -635,9 +670,154 @@ local function buildGui(onClose: () -> (), onOpenInventory: () -> ()): FoodCourt
 		screenGui = screenGui,
 		root = root,
 		modal = modal,
+		modalSizeConstraint = modalSizeConstraint,
+		titleLabel = titleLabel,
+		cashPill = cashPill,
 		cashLabel = cashLabel,
+		closeButton = closeButton,
+		subtitleLabel = subtitleLabel,
+		scroller = scroller,
+		footer = footer,
+		footerHint = footerHint,
+		openInventoryButton = openInventoryButton,
 		rowsById = rowsById,
 	}
+end
+
+local function updateResponsiveLayout()
+	local guiRefs = refs
+	if guiRefs == nil then
+		return
+	end
+
+	local camera = Workspace.CurrentCamera
+	local rootSize = guiRefs.root.AbsoluteSize
+	local viewport = if rootSize.X > 0 and rootSize.Y > 0
+		then rootSize
+		elseif camera ~= nil then camera.ViewportSize
+		else Vector2.new(1280, 720)
+
+	local isPortrait = viewport.X < PORTRAIT_WIDTH_THRESHOLD_PX
+	if isPortrait then
+		-- Mode Portrait (< 410px, terverifikasi 360x640 & 375x667): 2 baris kontrol kartu & footer bertumpuk
+		guiRefs.modal.Size = UDim2.fromScale(0.94, 0.90)
+		guiRefs.modalSizeConstraint.MinSize = Vector2.new(300, 320)
+		guiRefs.modalSizeConstraint.MaxSize = Vector2.new(400, 620)
+
+		guiRefs.titleLabel.Position = UDim2.fromOffset(14, 10)
+		guiRefs.titleLabel.Size = UDim2.new(1, -74, 0, 26)
+		guiRefs.closeButton.Position = UDim2.new(1, -56, 0, 8)
+		guiRefs.closeButton.Size = UDim2.fromOffset(46, 44)
+		guiRefs.cashPill.Position = UDim2.fromOffset(14, 40)
+		guiRefs.cashPill.Size = UDim2.fromOffset(132, 26)
+		guiRefs.subtitleLabel.Position = UDim2.fromOffset(14, 70)
+		guiRefs.subtitleLabel.Size = UDim2.new(1, -28, 0, 26)
+
+		guiRefs.scroller.Position = UDim2.fromOffset(14, 100)
+		guiRefs.scroller.Size = UDim2.new(1, -28, 1, -192)
+
+		guiRefs.footer.Position = UDim2.new(0, 14, 1, -86)
+		guiRefs.footer.Size = UDim2.new(1, -28, 0, 76)
+		guiRefs.footerHint.Position = UDim2.fromOffset(0, 0)
+		guiRefs.footerHint.Size = UDim2.new(1, 0, 0, 22)
+		guiRefs.footerHint.TextXAlignment = Enum.TextXAlignment.Center
+		guiRefs.openInventoryButton.Position = UDim2.fromOffset(0, 28)
+		guiRefs.openInventoryButton.Size = UDim2.new(1, 0, 0, 46)
+
+		for _, row in pairs(guiRefs.rowsById) do
+			row.card.Size = UDim2.new(1, 0, 0, 190)
+			row.nameLabel.Position = UDim2.fromOffset(12, 8)
+			row.nameLabel.Size = UDim2.new(1, -104, 0, 22)
+			row.ownedPill.Position = UDim2.new(1, -86, 0, 8)
+			row.ownedPill.Size = UDim2.fromOffset(74, 22)
+			row.unitPriceLabel.Position = UDim2.fromOffset(12, 32)
+			row.unitPriceLabel.Size = UDim2.fromOffset(88, 18)
+			row.unitPriceLabel.TextXAlignment = Enum.TextXAlignment.Left
+			row.effectsLabel.Position = UDim2.fromOffset(104, 32)
+			row.effectsLabel.Size = UDim2.new(1, -116, 0, 18)
+			row.effectsLabel.TextXAlignment = Enum.TextXAlignment.Right
+			row.descLabel.Position = UDim2.fromOffset(12, 52)
+			row.descLabel.Size = UDim2.new(1, -24, 0, 16)
+
+			row.minusButton.Position = UDim2.new(0.04, 0, 0, 76)
+			row.minusButton.Size = UDim2.new(0.21, 0, 0, 46)
+			row.qtyBox.Position = UDim2.new(0.275, 0, 0, 76)
+			row.qtyBox.Size = UDim2.new(0.20, 0, 0, 46)
+			row.plusButton.Position = UDim2.new(0.50, 0, 0, 76)
+			row.plusButton.Size = UDim2.new(0.21, 0, 0, 46)
+			row.plusFiveButton.Position = UDim2.new(0.735, 0, 0, 76)
+			row.plusFiveButton.Size = UDim2.new(0.225, 0, 0, 46)
+
+			row.buyButton.Position = UDim2.new(0.04, 0, 0, 130)
+			row.buyButton.Size = UDim2.new(0.92, 0, 0, 48)
+		end
+	else
+		-- Mode Landscape / Layar Lebar (>= 410px)
+		guiRefs.modal.Size = UDim2.fromScale(0.92, 0.92)
+		guiRefs.modalSizeConstraint.MinSize = Vector2.new(300, 240)
+		guiRefs.modalSizeConstraint.MaxSize = Vector2.new(540, 480)
+
+		guiRefs.titleLabel.Position = UDim2.fromOffset(16, 12)
+		guiRefs.titleLabel.Size = UDim2.new(1, -206, 0, 32)
+		guiRefs.closeButton.Position = UDim2.new(1, -56, 0, 6)
+		guiRefs.closeButton.Size = UDim2.fromOffset(48, 44)
+		guiRefs.cashPill.Position = UDim2.new(1, -184, 0, 12)
+		guiRefs.cashPill.Size = UDim2.fromOffset(120, 32)
+		guiRefs.subtitleLabel.Position = UDim2.fromOffset(16, 52)
+		guiRefs.subtitleLabel.Size = UDim2.new(1, -32, 0, 18)
+
+		guiRefs.scroller.Position = UDim2.fromOffset(16, 76)
+		guiRefs.scroller.Size = UDim2.new(1, -32, 1, -138)
+
+		guiRefs.footer.Position = UDim2.new(0, 16, 1, -56)
+		guiRefs.footer.Size = UDim2.new(1, -32, 0, 50)
+		guiRefs.footerHint.Position = UDim2.fromOffset(0, 0)
+		guiRefs.footerHint.Size = UDim2.new(1, -162, 1, 0)
+		guiRefs.footerHint.TextXAlignment = Enum.TextXAlignment.Left
+		guiRefs.openInventoryButton.Position = UDim2.new(1, -152, 0.5, -24)
+		guiRefs.openInventoryButton.Size = UDim2.fromOffset(152, 48)
+
+		for _, row in pairs(guiRefs.rowsById) do
+			row.card.Size = UDim2.new(1, 0, 0, 128)
+			row.nameLabel.Position = UDim2.fromOffset(14, 8)
+			row.nameLabel.Size = UDim2.new(1, -196, 0, 22)
+			row.ownedPill.Position = UDim2.new(1, -88, 0, 8)
+			row.ownedPill.Size = UDim2.fromOffset(78, 22)
+			row.unitPriceLabel.Position = UDim2.new(1, -182, 0, 8)
+			row.unitPriceLabel.Size = UDim2.fromOffset(88, 22)
+			row.unitPriceLabel.TextXAlignment = Enum.TextXAlignment.Right
+			row.descLabel.Position = UDim2.fromOffset(14, 32)
+			row.descLabel.Size = UDim2.new(1, -28, 0, 18)
+			row.effectsLabel.Position = UDim2.fromOffset(14, 50)
+			row.effectsLabel.Size = UDim2.new(1, -28, 0, 18)
+			row.effectsLabel.TextXAlignment = Enum.TextXAlignment.Left
+
+			row.minusButton.Position = UDim2.fromOffset(12, 72)
+			row.minusButton.Size = UDim2.fromOffset(46, 48)
+			row.qtyBox.Position = UDim2.fromOffset(64, 72)
+			row.qtyBox.Size = UDim2.fromOffset(42, 48)
+			row.plusButton.Position = UDim2.fromOffset(112, 72)
+			row.plusButton.Size = UDim2.fromOffset(46, 48)
+			row.plusFiveButton.Position = UDim2.fromOffset(164, 72)
+			row.plusFiveButton.Size = UDim2.fromOffset(48, 48)
+
+			row.buyButton.Position = UDim2.new(1, -158, 0, 72)
+			row.buyButton.Size = UDim2.fromOffset(146, 48)
+		end
+	end
+end
+
+local function bindViewportLayout()
+	viewportScope:Clean()
+	updateResponsiveLayout()
+	local camera = Workspace.CurrentCamera
+	if camera ~= nil then
+		viewportScope:Connect(camera:GetPropertyChangedSignal("ViewportSize"), updateResponsiveLayout)
+	end
+	local guiRefs = refs
+	if guiRefs ~= nil then
+		viewportScope:Connect(guiRefs.root:GetPropertyChangedSignal("AbsoluteSize"), updateResponsiveLayout)
+	end
 end
 
 local FoodCourtGuiController = {
@@ -660,14 +840,39 @@ function FoodCourtGuiController:Open(anchorPart: BasePart?)
 
 	HudController:CloseProfileDrawer()
 	InventoryGuiController:Close()
+	PostMatchSummaryController:Close()
 
+	modalOpenScope:Clean()
 	activeAnchorPart = anchorPart
 	isOpen = true
+	updateResponsiveLayout()
 	guiRefs.modal.Visible = true
 	refreshView()
+
+	ContextActionService:BindActionAtPriority(
+		CLOSE_ACTION_NAME,
+		function(_actionName: string, inputState: Enum.UserInputState, _inputObject: InputObject): Enum.ContextActionResult
+			if inputState ~= Enum.UserInputState.Begin or UserInputService:GetFocusedTextBox() ~= nil then
+				return Enum.ContextActionResult.Pass
+			end
+			if not isOpen then
+				return Enum.ContextActionResult.Pass
+			end
+			self:Close()
+			return Enum.ContextActionResult.Sink
+		end,
+		false,
+		CLOSE_ACTION_PRIORITY,
+		Enum.KeyCode.Backspace,
+		Enum.KeyCode.ButtonB
+	)
+	modalOpenScope:AddCallback(function()
+		ContextActionService:UnbindAction(CLOSE_ACTION_NAME)
+	end)
 end
 
 function FoodCourtGuiController:Close()
+	modalOpenScope:Clean()
 	local guiRefs = refs
 	if guiRefs == nil then
 		return
@@ -698,6 +903,8 @@ function FoodCourtGuiController:Init()
 		InventoryGuiController:Open()
 	end)
 	refs = guiRefs
+	bindViewportLayout()
+	Workspace:GetPropertyChangedSignal("CurrentCamera"):Connect(bindViewportLayout)
 
 	localPlayer:GetAttributeChangedSignal("ActivityState"):Connect(function()
 		if not isEverydayState() and isOpen then
@@ -705,8 +912,8 @@ function FoodCourtGuiController:Init()
 		end
 	end)
 
-	UserInputService.InputBegan:Connect(function(input: InputObject, gameProcessed: boolean)
-		if gameProcessed then
+	UserInputService.InputBegan:Connect(function(input: InputObject, _gameProcessed: boolean)
+		if UserInputService:GetFocusedTextBox() ~= nil then
 			return
 		end
 		if input.KeyCode == Enum.KeyCode.Escape and isOpen then

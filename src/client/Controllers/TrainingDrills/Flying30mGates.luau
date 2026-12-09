@@ -13,6 +13,8 @@ local DrillUiUtil = require(script.Parent.DrillUiUtil)
 type CleanupScope = DrillUiUtil.CleanupScope
 type DrillCompleteCallback = DrillUiUtil.DrillCompleteCallback
 type DrillModule = DrillUiUtil.DrillModule
+type DrillStartContext = DrillUiUtil.DrillStartContext
+type TrainingTelemetrySummary = DrillUiUtil.TrainingTelemetrySummary
 
 local Palette = DrillUiUtil.Palette
 
@@ -42,7 +44,15 @@ end
 
 local Flying30mGates: DrillModule = {
 	Id = "Flying30mGates",
-	Start = function(container: Frame, cleanup: CleanupScope, onComplete: DrillCompleteCallback)
+	Start = function(
+		container: Frame,
+		cleanup: CleanupScope,
+		onComplete: DrillCompleteCallback,
+		context: DrillStartContext?
+	)
+		local function isPaused(): boolean
+			return context ~= nil and context.isPaused()
+		end
 		local accent = Color3.fromRGB(250, 204, 21)
 		local hud = DrillUiUtil.createHudStrip(container, cleanup, accent)
 
@@ -230,6 +240,7 @@ local Flying30mGates: DrillModule = {
 		local phase: "StartLight" | "Transition" | "Gates" = "StartLight"
 		local phaseClock = 0
 		local totalElapsed = 0
+		local activeDurationSec = 0
 		local hasFalseStarted = false
 		local reactionScore = 0
 		local reactionLocked = false
@@ -238,6 +249,11 @@ local Flying30mGates: DrillModule = {
 		local gateElapsed = 0
 		local gatePressed = false
 		local gateScoreTotal = 0
+		local inputCount = 0
+		local hitCount = 0
+		local missCount = 0
+		local combo = 0
+		local maxCombo = 0
 		local finished = false
 
 		local function getRunningScore(): number
@@ -253,7 +269,7 @@ local Flying30mGates: DrillModule = {
 		end
 
 		local function handleInputTrigger()
-			if finished then
+			if finished or isPaused() then
 				return
 			end
 
@@ -266,6 +282,9 @@ local Flying30mGates: DrillModule = {
 					-- Menekan sebelum lampu hijau = False Start!
 					hasFalseStarted = true
 					reactionLocked = true
+					inputCount += 1
+					missCount += 1
+					combo = 0
 					reactionScore = 45
 					DrillUiUtil.flashJudgment(hud, "FALSE START! (+45)", "Miss")
 					statusSubLabel.Text = "TERLALU CEPAT! TUNGGU TRANSISI KE LINTASAN..."
@@ -275,6 +294,12 @@ local Flying30mGates: DrillModule = {
 				end
 
 				reactionLocked = true
+				inputCount += 1
+				hitCount += 1
+				combo += 1
+				if combo > maxCombo then
+					maxCombo = combo
+				end
 				local rt = phaseClock - greenAppearAt
 				if rt <= 0.22 then
 					reactionScore = 200
@@ -308,11 +333,17 @@ local Flying30mGates: DrillModule = {
 				end
 
 				gatePressed = true
+				inputCount += 1
 				local laserTime = gateDur * GATE_LASER_RATIO
 				local timeErr = math.abs(gateElapsed - laserTime)
 
 				if timeErr <= 0.085 then
 					gateScoreTotal += 160
+					hitCount += 1
+					combo += 1
+					if combo > maxCombo then
+						maxCombo = combo
+					end
 					colorGateChip(currentGateIndex, Palette.Green, Palette.BgDark)
 					DrillUiUtil.flashJudgment(
 						hud,
@@ -321,6 +352,11 @@ local Flying30mGates: DrillModule = {
 					)
 				elseif timeErr <= 0.175 then
 					gateScoreTotal += 132
+					hitCount += 1
+					combo += 1
+					if combo > maxCombo then
+						maxCombo = combo
+					end
 					colorGateChip(currentGateIndex, Palette.Cyan, Palette.BgDark)
 					DrillUiUtil.flashJudgment(
 						hud,
@@ -329,14 +365,26 @@ local Flying30mGates: DrillModule = {
 					)
 				elseif timeErr <= 0.285 then
 					gateScoreTotal += 100
+					hitCount += 1
+					combo += 1
+					if combo > maxCombo then
+						maxCombo = combo
+					end
 					colorGateChip(currentGateIndex, Palette.Amber, Palette.BgDark)
 					DrillUiUtil.flashJudgment(hud, string.format("GATE %d GOOD! (+100)", currentGateIndex), "Good")
 				elseif timeErr <= 0.43 then
 					gateScoreTotal += 60
+					hitCount += 1
+					combo += 1
+					if combo > maxCombo then
+						maxCombo = combo
+					end
 					colorGateChip(currentGateIndex, Palette.Orange, Palette.BgDark)
 					DrillUiUtil.flashJudgment(hud, string.format("GATE %d EARLY/LATE (+60)", currentGateIndex), "Hit")
 				else
 					gateScoreTotal += 15
+					missCount += 1
+					combo = 0
 					colorGateChip(currentGateIndex, Palette.Red, Palette.TextPrimary)
 					DrillUiUtil.flashJudgment(hud, string.format("GATE %d MISS! (+15)", currentGateIndex), "Miss")
 				end
@@ -346,7 +394,7 @@ local Flying30mGates: DrillModule = {
 		DrillUiUtil.bindInstantPress(cleanup, actionButton, handleInputTrigger)
 
 		cleanup:Connect(UserInputService.InputBegan, function(input: InputObject)
-			if DrillUiUtil.isTypingInTextBox() then
+			if DrillUiUtil.isTypingInTextBox() or isPaused() then
 				return
 			end
 			if input.KeyCode == Enum.KeyCode.Space or input.KeyCode == Enum.KeyCode.Return then
@@ -355,12 +403,13 @@ local Flying30mGates: DrillModule = {
 		end)
 
 		cleanup:Connect(RunService.RenderStepped, function(dt: number)
-			if finished then
+			if finished or isPaused() then
 				return
 			end
 
 			local clampedDt = math.min(dt, 0.1)
 			totalElapsed += clampedDt
+			activeDurationSec += clampedDt
 			phaseClock += clampedDt
 
 			if phase == "StartLight" then
@@ -405,6 +454,7 @@ local Flying30mGates: DrillModule = {
 
 						if (phaseClock - greenAppearAt) >= REACTION_TIMEOUT_SEC then
 							reactionLocked = true
+							combo = 0
 							reactionScore = 50
 							DrillUiUtil.flashJudgment(hud, "TERLAMBAT START! (+50)", "Miss")
 							estimatedTotalSec = totalElapsed + POST_REACTION_TRANSITION_SEC + gatesTotalSec
@@ -456,6 +506,7 @@ local Flying30mGates: DrillModule = {
 
 				if gateElapsed >= gateDur then
 					if not gatePressed then
+						combo = 0
 						gateScoreTotal += 15
 						colorGateChip(currentGateIndex, Palette.Red, Palette.TextPrimary)
 						DrillUiUtil.flashJudgment(
@@ -472,9 +523,16 @@ local Flying30mGates: DrillModule = {
 						colorGateChip(currentGateIndex, accent, Palette.BgDark)
 					else
 						finished = true
-						local finalScore = getRunningScore()
+						local finalScore = if inputCount > 0 and hitCount > 0 then getRunningScore() else 0
 						DrillUiUtil.updateHudStrip(hud, finalScore, 0, estimatedTotalSec)
-						onComplete(finalScore)
+						local telemetry: TrainingTelemetrySummary = {
+							inputCount = inputCount,
+							hitCount = hitCount,
+							missCount = missCount,
+							activeDurationSec = activeDurationSec,
+							maxCombo = maxCombo,
+						}
+						onComplete(finalScore, telemetry)
 						return
 					end
 				end

@@ -20,6 +20,7 @@ local FoodCourtGuiController = require(script.Parent.FoodCourtGuiController)
 local HudController = require(script.Parent.HudController)
 local InteractionController = require(script.Parent.InteractionController)
 local InventoryGuiController = require(script.Parent.InventoryGuiController)
+local PostMatchSummaryController = require(script.Parent.PostMatchSummaryController)
 local ProfileSyncController = require(script.Parent.ProfileSyncController)
 
 type InteractionContext = InteractionController.InteractionContext
@@ -96,6 +97,9 @@ local ERROR_MESSAGES: { [string]: string } = table.freeze({
 	NoCharacter = "Karakter belum siap untuk melakukan pemulihan.",
 	UnknownAnchor = "Fasilitas pemulihan tidak ditemukan.",
 	ProfileNotReady = "Profil atlet belum selesai dimuat.",
+	AlreadyRested = "Energy Anda masih penuh dan kelelahan sangat rendah. Belum perlu tidur di asrama.",
+	NoRecoveryNeeded = "Kelelahan dan risiko cedera Anda sudah sangat rendah. Belum perlu stretching Gym Recovery.",
+	RecoveryOnCooldown = "Fasilitas pemulihan ini sedang dalam jeda cooldown. Tunggu sebentar sebelum menggunakannya lagi.",
 	NoInjuryToTreat = "Tidak ada cedera atau risiko cedera aktif untuk dirawat.",
 	NoTreatmentNeeded = "Kondisi Anda sudah bebas cedera, risiko cedera, dan kelelahan.",
 	InsufficientCash = "Saldo Cash tidak cukup ($60 Cash). Gunakan Ranjang Subsidi Gratis (0 Cash) di sebelah!",
@@ -388,6 +392,11 @@ local function showOverlay(actionType: RecoveryActionType, durationSec: number, 
 		return
 	end
 
+	HudController:CloseProfileDrawer()
+	FoodCourtGuiController:Close()
+	InventoryGuiController:Close()
+	PostMatchSummaryController:Close()
+
 	local visual = ACTION_VISUALS[actionType]
 	local accent = if visual ~= nil then visual.accent else COLOR_CYAN
 
@@ -424,6 +433,7 @@ local function syncOverlayFromAttributes()
 		HudController:CloseProfileDrawer()
 		FoodCourtGuiController:Close()
 		InventoryGuiController:Close()
+		PostMatchSummaryController:Close()
 		showOverlay(rawAction :: RecoveryActionType, rawDuration, rawStart)
 	elseif isChannelVisible then
 		hideOverlay()
@@ -504,7 +514,21 @@ local function handleRecoveryInteraction(context: InteractionContext)
 	local profile: PlayerProfile? = ProfileSyncController:GetProfile()
 	if profile ~= nil then
 		local cond = profile.condition
-		if actionType == "MedicalFree" and cond.activeInjury == nil and cond.injuryRisk <= 0 then
+		if actionType == "DormRest" then
+			local energyLimit = actionConfig.energyBelowThreshold or 95
+			local fatigueMin = actionConfig.fatigueAboveThreshold or 5
+			if cond.energy >= energyLimit and cond.fatigue <= fatigueMin then
+				HudController:ShowNotification("Sudah Cukup Istirahat", ERROR_MESSAGES.AlreadyRested, "Info")
+				return
+			end
+		elseif actionType == "GymRecovery" then
+			local fatigueMin = actionConfig.fatigueAboveThreshold or 5
+			local needsRiskRecovery = actionConfig.requiresInjuryRiskAboveZero == true and cond.injuryRisk > 0
+			if cond.fatigue <= fatigueMin and not needsRiskRecovery then
+				HudController:ShowNotification("Pemulihan Belum Diperlukan", ERROR_MESSAGES.NoRecoveryNeeded, "Info")
+				return
+			end
+		elseif actionType == "MedicalFree" and cond.activeInjury == nil and cond.injuryRisk <= 0 then
 			HudController:ShowNotification("Tidak Perlu Perawatan", ERROR_MESSAGES.NoInjuryToTreat, "Info")
 			return
 		elseif actionType == "MedicalPaid" then
@@ -519,6 +543,24 @@ local function handleRecoveryInteraction(context: InteractionContext)
 		end
 	end
 
+	if actionConfig.cooldownSec > 0 then
+		local rawCooldownUntil = localPlayer:GetAttribute("RecoveryCooldownUntil_" .. actionType)
+		if type(rawCooldownUntil) == "number" then
+			local remainingSec = math.ceil(rawCooldownUntil - Workspace:GetServerTimeNow())
+			if remainingSec > 0 then
+				local visual = ACTION_VISUALS[actionType]
+				local facilityLabel = if visual ~= nil then visual.title else actionType
+				HudController:ShowNotification(
+					"Pemulihan Cooldown",
+					string.format("%s sedang cooldown. Coba lagi dalam %d detik.", facilityLabel, remainingSec),
+					"Info"
+				)
+				return
+			end
+		end
+	end
+
+	PostMatchSummaryController:Close()
 	isRequestInFlight = true
 
 	task.spawn(function()
@@ -542,8 +584,23 @@ local function handleRecoveryInteraction(context: InteractionContext)
 		if not response.ok then
 			local reasonKey = response.reason or "Unknown"
 			local friendly = ERROR_MESSAGES[reasonKey] or "Pemulihan tidak dapat dimulai saat ini."
+			if reasonKey == "RecoveryOnCooldown" then
+				local rawCooldownUntil = localPlayer:GetAttribute("RecoveryCooldownUntil_" .. actionType)
+				if type(rawCooldownUntil) == "number" then
+					local remainingSec = math.ceil(rawCooldownUntil - Workspace:GetServerTimeNow())
+					if remainingSec > 0 then
+						friendly = string.format(
+							"Fasilitas pemulihan ini sedang cooldown. Coba lagi dalam %d detik.",
+							remainingSec
+						)
+					end
+				end
+			end
 			local tone: HudController.NotificationTone = if reasonKey == "NoInjuryToTreat"
 					or reasonKey == "NoTreatmentNeeded"
+					or reasonKey == "AlreadyRested"
+					or reasonKey == "NoRecoveryNeeded"
+					or reasonKey == "RecoveryOnCooldown"
 				then "Info"
 				else "Warning"
 			HudController:ShowNotification("Pemulihan Tidak Tersedia", friendly, tone)
@@ -553,6 +610,7 @@ local function handleRecoveryInteraction(context: InteractionContext)
 		HudController:CloseProfileDrawer()
 		FoodCourtGuiController:Close()
 		InventoryGuiController:Close()
+		PostMatchSummaryController:Close()
 
 		if actionConfig.costCash > 0 then
 			FeedbackController:Play("CashTransaction")

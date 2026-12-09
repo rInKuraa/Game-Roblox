@@ -13,6 +13,8 @@ local DrillUiUtil = require(script.Parent.DrillUiUtil)
 type CleanupScope = DrillUiUtil.CleanupScope
 type DrillCompleteCallback = DrillUiUtil.DrillCompleteCallback
 type DrillModule = DrillUiUtil.DrillModule
+type DrillStartContext = DrillUiUtil.DrillStartContext
+type TrainingTelemetrySummary = DrillUiUtil.TrainingTelemetrySummary
 
 type RingSide = "Left" | "Right"
 
@@ -67,7 +69,15 @@ local BEAT_PATTERN: { BeatEventSpec } = table.freeze({
 
 local DualSyncRings: DrillModule = {
 	Id = "DualSyncRings",
-	Start = function(container: Frame, cleanup: CleanupScope, onComplete: DrillCompleteCallback)
+	Start = function(
+		container: Frame,
+		cleanup: CleanupScope,
+		onComplete: DrillCompleteCallback,
+		context: DrillStartContext?
+	)
+		local function isPaused(): boolean
+			return context ~= nil and context.isPaused()
+		end
 		local accent = Palette.Purple
 		local leftColor = Palette.Cyan
 		local rightColor = Color3.fromRGB(217, 70, 239)
@@ -244,9 +254,14 @@ local DualSyncRings: DrillModule = {
 
 		local totalNotesCount = #notes
 		local elapsedSec = 0
+		local activeDurationSec = 0
 		local earnedWeight = 0
 		local misfirePenalty = 0
+		local inputCount = 0
+		local hitCount = 0
+		local missCount = 0
 		local combo = 0
+		local maxCombo = 0
 		local finished = false
 
 		local function destroyNoteVisual(note: RingNote)
@@ -273,9 +288,10 @@ local DualSyncRings: DrillModule = {
 		end
 
 		local function triggerSide(side: RingSide)
-			if finished then
+			if finished or isPaused() then
 				return
 			end
+			inputCount += 1
 
 			-- Cari cincin terdekat yang belum dinilai pada sisi terkait dalam jendela aktif
 			local candidate: RingNote? = nil
@@ -291,6 +307,7 @@ local DualSyncRings: DrillModule = {
 			end
 
 			if candidate == nil then
+				missCount += 1
 				combo = 0
 				misfirePenalty = math.min(250, misfirePenalty + 12)
 				pulseTargetRing(side, Palette.Red)
@@ -299,17 +316,24 @@ local DualSyncRings: DrillModule = {
 			end
 
 			candidate.judged = true
+			hitCount += 1
 			destroyNoteVisual(candidate)
 
 			local sidePrefix = if candidate.isDual then "SYNC " .. side:upper() else side:upper()
 			if bestAbsErr <= PERFECT_ERR_SEC then
 				earnedWeight += 1.00
 				combo += 1
+				if combo > maxCombo then
+					maxCombo = combo
+				end
 				pulseTargetRing(side, Palette.GreenBright)
 				DrillUiUtil.flashJudgment(hud, string.format("%s PERFECT! (x%d)", sidePrefix, combo), "Perfect")
 			elseif bestAbsErr <= GOOD_ERR_SEC then
 				earnedWeight += 0.75
 				combo += 1
+				if combo > maxCombo then
+					maxCombo = combo
+				end
 				pulseTargetRing(side, Palette.Cyan)
 				DrillUiUtil.flashJudgment(hud, string.format("%s GOOD! (x%d)", sidePrefix, combo), "Good")
 			else
@@ -332,7 +356,7 @@ local DualSyncRings: DrillModule = {
 		end)
 
 		cleanup:Connect(UserInputService.InputBegan, function(input: InputObject)
-			if DrillUiUtil.isTypingInTextBox() then
+			if DrillUiUtil.isTypingInTextBox() or isPaused() then
 				return
 			end
 			local code = input.KeyCode
@@ -346,12 +370,13 @@ local DualSyncRings: DrillModule = {
 		hud.phaseLabel.Text = "SINKRONISASI KIRI & KANAN"
 
 		cleanup:Connect(RunService.RenderStepped, function(dt: number)
-			if finished then
+			if finished or isPaused() then
 				return
 			end
 
 			local clampedDt = math.min(dt, 0.1)
 			elapsedSec += clampedDt
+			activeDurationSec += clampedDt
 
 			-- Pulihkan ukuran cincin target secara mulus usai ketukan
 			local targetDefaultSize = UDim2.fromScale(TARGET_RING_SCALE, TARGET_RING_SCALE)
@@ -437,8 +462,16 @@ local DualSyncRings: DrillModule = {
 				for _, note in notes do
 					destroyNoteVisual(note)
 				end
-				DrillUiUtil.updateHudStrip(hud, currentScore, 0, TOTAL_DURATION_SEC)
-				onComplete(currentScore)
+				local finalScore = if inputCount > 0 and hitCount > 0 then currentScore else 0
+				DrillUiUtil.updateHudStrip(hud, finalScore, 0, TOTAL_DURATION_SEC)
+				local telemetry: TrainingTelemetrySummary = {
+					inputCount = inputCount,
+					hitCount = hitCount,
+					missCount = missCount,
+					activeDurationSec = activeDurationSec,
+					maxCombo = maxCombo,
+				}
+				onComplete(finalScore, telemetry)
 				return
 			end
 

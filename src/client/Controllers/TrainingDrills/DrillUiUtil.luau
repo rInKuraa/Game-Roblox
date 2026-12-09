@@ -8,15 +8,27 @@ local TweenService = game:GetService("TweenService")
 local UserInputService = game:GetService("UserInputService")
 
 local Shared = ReplicatedStorage.Shared
+local NetworkTypes = require(Shared.Types.NetworkTypes)
 local CleanupUtil = require(Shared.Util.CleanupUtil)
 local FeedbackController = require(script.Parent.Parent.FeedbackController)
 
 export type CleanupScope = CleanupUtil.CleanupScope
-export type DrillCompleteCallback = (rawScore: number) -> ()
+export type TrainingTelemetrySummary = NetworkTypes.TrainingTelemetrySummary
+
+export type DrillStartContext = {
+	isPaused: () -> boolean,
+}
+
+export type DrillCompleteCallback = (rawScore: number, telemetry: TrainingTelemetrySummary) -> ()
 
 export type DrillModule = {
 	Id: string,
-	Start: (container: Frame, cleanup: CleanupScope, onComplete: DrillCompleteCallback) -> (),
+	Start: (
+		container: Frame,
+		cleanup: CleanupScope,
+		onComplete: DrillCompleteCallback,
+		context: DrillStartContext?
+	) -> (),
 }
 
 export type JudgmentTone = "Perfect" | "Excellent" | "Good" | "Hit" | "Miss" | "Info"

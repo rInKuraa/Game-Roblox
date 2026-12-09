@@ -13,6 +13,8 @@ local DrillUiUtil = require(script.Parent.DrillUiUtil)
 type CleanupScope = DrillUiUtil.CleanupScope
 type DrillCompleteCallback = DrillUiUtil.DrillCompleteCallback
 type DrillModule = DrillUiUtil.DrillModule
+type DrillStartContext = DrillUiUtil.DrillStartContext
+type TrainingTelemetrySummary = DrillUiUtil.TrainingTelemetrySummary
 
 type DirectionId = "Up" | "Down" | "Left" | "Right"
 
@@ -74,7 +76,15 @@ local DIRECTION_SPECS: { [string]: DirectionSpec } = table.freeze({
 
 local LateralConeWeave: DrillModule = {
 	Id = "LateralConeWeave",
-	Start = function(container: Frame, cleanup: CleanupScope, onComplete: DrillCompleteCallback)
+	Start = function(
+		container: Frame,
+		cleanup: CleanupScope,
+		onComplete: DrillCompleteCallback,
+		context: DrillStartContext?
+	)
+		local function isPaused(): boolean
+			return context ~= nil and context.isPaused()
+		end
 		local accent = Palette.Green
 		local hud = DrillUiUtil.createHudStrip(container, cleanup, accent)
 
@@ -271,10 +281,15 @@ local LateralConeWeave: DrillModule = {
 		end
 
 		local elapsedSec = 0
+		local activeDurationSec = 0
 		local coneElapsedSec = 0
 		local lockRemainingSec = 0
+		local stumbleFlashRemainingSec = 0
 		local correctCount = 0
 		local totalResolved = 0
+		local inputCount = 0
+		local hitCount = 0
+		local missCount = 0
 		local combo = 0
 		local maxCombo = 0
 		local speedPoints = 0
@@ -286,7 +301,7 @@ local LateralConeWeave: DrillModule = {
 			activeArrowSymbol.Text = spec.symbol
 			activeArrowSymbol.TextColor3 = spec.color
 			activeArrowName.Text = spec.shortLabel
-			activeCardStroke.Color = spec.color
+			activeCardStroke.Color = if stumbleFlashRemainingSec > 0 then Palette.Red else spec.color
 			promptTimerFill.BackgroundColor3 = spec.color
 
 			local p1 = DIRECTION_SPECS[queue[2]].symbol
@@ -315,15 +330,17 @@ local LateralConeWeave: DrillModule = {
 		end
 
 		local function handleDirectionInput(inputDir: DirectionId)
-			if finished or lockRemainingSec > 0 then
+			if finished or isPaused() or lockRemainingSec > 0 then
 				return
 			end
 
 			local expectedDir = queue[1]
 			totalResolved += 1
+			inputCount += 1
 
 			if inputDir == expectedDir then
 				correctCount += 1
+				hitCount += 1
 				combo += 1
 				if combo > maxCombo then
 					maxCombo = combo
@@ -346,8 +363,10 @@ local LateralConeWeave: DrillModule = {
 				lockRemainingSec = STEP_CADENCE_LOCK_SEC
 				advanceQueue()
 			else
+				missCount += 1
 				combo = 0
 				lockRemainingSec = STUMBLE_LOCK_SEC
+				stumbleFlashRemainingSec = STUMBLE_LOCK_SEC
 				activeCardStroke.Color = Palette.Red
 				DrillUiUtil.flashJudgment(hud, "SALAH ARAH! STUMBLE!", "Miss")
 				advanceQueue()
@@ -368,7 +387,7 @@ local LateralConeWeave: DrillModule = {
 		bindDirectionButton(rightBtn, "Right", Palette.Purple)
 
 		cleanup:Connect(UserInputService.InputBegan, function(input: InputObject)
-			if DrillUiUtil.isTypingInTextBox() then
+			if DrillUiUtil.isTypingInTextBox() or isPaused() then
 				return
 			end
 			local code = input.KeyCode
@@ -387,14 +406,26 @@ local LateralConeWeave: DrillModule = {
 		refreshPromptVisual()
 
 		cleanup:Connect(RunService.RenderStepped, function(dt: number)
-			if finished then
+			if finished or isPaused() then
 				return
 			end
 
 			local clampedDt = math.min(dt, 0.1)
 			elapsedSec += clampedDt
+			activeDurationSec += clampedDt
 			coneElapsedSec += clampedDt
 			lockRemainingSec = math.max(0, lockRemainingSec - clampedDt)
+			if stumbleFlashRemainingSec > 0 then
+				stumbleFlashRemainingSec = math.max(0, stumbleFlashRemainingSec - clampedDt)
+				if stumbleFlashRemainingSec <= 0 then
+					local activeSpec = DIRECTION_SPECS[queue[1]]
+					if activeSpec ~= nil then
+						activeCardStroke.Color = activeSpec.color
+					end
+				else
+					activeCardStroke.Color = Palette.Red
+				end
+			end
 
 			-- Kembalikan posisi kartu ke tengah secara mulus
 			activeCard.Position = activeCard.Position:Lerp(UDim2.fromScale(0.5, 0.44), math.min(1, clampedDt * 18))
@@ -412,8 +443,16 @@ local LateralConeWeave: DrillModule = {
 			local currentScore = computeCurrentRawScore()
 			if elapsedSec >= TOTAL_DURATION_SEC then
 				finished = true
-				DrillUiUtil.updateHudStrip(hud, currentScore, 0, TOTAL_DURATION_SEC)
-				onComplete(currentScore)
+				local finalScore = if inputCount > 0 and hitCount > 0 then currentScore else 0
+				DrillUiUtil.updateHudStrip(hud, finalScore, 0, TOTAL_DURATION_SEC)
+				local telemetry: TrainingTelemetrySummary = {
+					inputCount = inputCount,
+					hitCount = hitCount,
+					missCount = missCount,
+					activeDurationSec = activeDurationSec,
+					maxCombo = maxCombo,
+				}
+				onComplete(finalScore, telemetry)
 				return
 			end
 

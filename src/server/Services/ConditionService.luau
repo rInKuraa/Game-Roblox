@@ -87,6 +87,7 @@ local VALID_RECOVERY_ACTIONS: { [string]: boolean } = table.freeze({
 
 local decayRuntimes: { [number]: DecayRuntime } = {}
 local activeRecoveries: { [number]: ActiveRecoverySession } = {}
+local recoveryCooldownUntilByUser: { [number]: { [string]: number } } = {}
 local nextRecoverySessionId = 0
 
 local isInitialized = false
@@ -128,6 +129,44 @@ local function clearRecoveryAttributes(player: Player)
 	player:SetAttribute("RecoveryActionType", nil)
 	player:SetAttribute("RecoveryDurationSec", nil)
 	player:SetAttribute("RecoveryStartServerTime", nil)
+end
+
+local function clearRecoveryCooldownAttributes(player: Player)
+	player:SetAttribute("RecoveryCooldownUntil_DormRest", nil)
+	player:SetAttribute("RecoveryCooldownUntil_GymRecovery", nil)
+end
+
+local function getRecoveryCooldownRemainingSec(userId: number, actionType: RecoveryActionType): number
+	local userCooldowns = recoveryCooldownUntilByUser[userId]
+	if userCooldowns == nil then
+		return 0
+	end
+	local untilClock = userCooldowns[actionType]
+	if untilClock == nil then
+		return 0
+	end
+	local remaining = untilClock - os.clock()
+	if remaining <= 0 then
+		userCooldowns[actionType] = nil
+		return 0
+	end
+	return remaining
+end
+
+local function recordRecoveryCooldown(player: Player, actionType: RecoveryActionType, cooldownSec: number)
+	if cooldownSec <= 0 then
+		return
+	end
+	local userId = player.UserId
+	local userCooldowns = recoveryCooldownUntilByUser[userId]
+	if userCooldowns == nil then
+		userCooldowns = {}
+		recoveryCooldownUntilByUser[userId] = userCooldowns
+	end
+	userCooldowns[actionType] = os.clock() + cooldownSec
+	if player.Parent == Players then
+		player:SetAttribute("RecoveryCooldownUntil_" .. actionType, Workspace:GetServerTimeNow() + cooldownSec)
+	end
 end
 
 local function cancelRecoverySession(session: ActiveRecoverySession, reason: string, isReleasing: boolean)
@@ -203,6 +242,10 @@ local function completeRecoverySession(session: ActiveRecoverySession)
 		CharacterClockService:AdvanceClock(player, actionConfig.clockAdvanceSec, "Recovery_" .. actionType)
 	end
 
+	if ok and actionConfig.cooldownSec > 0 then
+		recordRecoveryCooldown(player, actionType, actionConfig.cooldownSec)
+	end
+
 	if updatedCondition ~= nil then
 		syncConditionAttribute(player, updatedCondition)
 	end
@@ -276,7 +319,9 @@ local function handleProfileLoaded(player: Player, profile: PlayerProfile)
 		pendingEnergyDecay = 0,
 		pendingHungerDecay = 0,
 	}
+	recoveryCooldownUntilByUser[player.UserId] = nil
 	clearRecoveryAttributes(player)
+	clearRecoveryCooldownAttributes(player)
 	player:SetAttribute("RecoveryResult", nil)
 	syncConditionAttribute(player, profile.condition)
 end
@@ -284,6 +329,7 @@ end
 local function handleProfileReleasing(player: Player, _profile: PlayerProfile)
 	local userId = player.UserId
 	decayRuntimes[userId] = nil
+	recoveryCooldownUntilByUser[userId] = nil
 
 	local session = activeRecoveries[userId]
 	if session ~= nil then
@@ -652,9 +698,29 @@ function ConditionService:StartRecoveryAction(
 		}
 	end
 
-	-- Cek relevansi perawatan medis agar pemain tidak membuang waktu/Cash sia-sia
+	-- Cek relevansi & anti-spam cooldown aksi pemulihan agar pemain tidak menyalahgunakan pemulihan/waktu
 	local cond = profile.condition
-	if actionType == "MedicalFree" then
+	if actionType == "DormRest" then
+		local energyLimit = actionConfig.energyBelowThreshold or 95
+		local fatigueMin = actionConfig.fatigueAboveThreshold or 5
+		if cond.energy >= energyLimit and cond.fatigue <= fatigueMin then
+			return {
+				ok = false,
+				reason = "AlreadyRested",
+				durationSec = nil,
+			}
+		end
+	elseif actionType == "GymRecovery" then
+		local fatigueMin = actionConfig.fatigueAboveThreshold or 5
+		local needsRiskRecovery = actionConfig.requiresInjuryRiskAboveZero == true and cond.injuryRisk > 0
+		if cond.fatigue <= fatigueMin and not needsRiskRecovery then
+			return {
+				ok = false,
+				reason = "NoRecoveryNeeded",
+				durationSec = nil,
+			}
+		end
+	elseif actionType == "MedicalFree" then
 		if cond.activeInjury == nil and cond.injuryRisk <= 0 then
 			return {
 				ok = false,
@@ -677,6 +743,14 @@ function ConditionService:StartRecoveryAction(
 				durationSec = nil,
 			}
 		end
+	end
+
+	if actionConfig.cooldownSec > 0 and getRecoveryCooldownRemainingSec(userId, actionType) > 0 then
+		return {
+			ok = false,
+			reason = "RecoveryOnCooldown",
+			durationSec = nil,
+		}
 	end
 
 	local transitioned =

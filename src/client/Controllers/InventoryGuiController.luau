@@ -3,6 +3,7 @@
 -- UI Inventory unlimited stackable (makanan & minuman) untuk konsumsi kapan saja saat EverydayATDC (SRS FR-INV-02).
 -- Responsif PC & Mobile dengan target sentuh besar dan tombol pintas keyboard (B / Escape).
 
+local ContextActionService = game:GetService("ContextActionService")
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local UserInputService = game:GetService("UserInputService")
@@ -13,11 +14,14 @@ local FoodCatalog = require(Shared.Config.FoodCatalog)
 local Remotes = require(Shared.Net.Remotes)
 local NetworkTypes = require(Shared.Types.NetworkTypes)
 local PlayerProfileTypes = require(Shared.Types.PlayerProfileTypes)
+local CleanupUtil = require(Shared.Util.CleanupUtil)
 
 local FeedbackController = require(script.Parent.FeedbackController)
 local HudController = require(script.Parent.HudController)
+local PostMatchSummaryController = require(script.Parent.PostMatchSummaryController)
 local ProfileSyncController = require(script.Parent.ProfileSyncController)
 
+type CleanupScope = CleanupUtil.CleanupScope
 type FoodItemDefinition = FoodCatalog.FoodItemDefinition
 type PlayerProfile = PlayerProfileTypes.PlayerProfile
 type ConsumeFoodItemRequest = NetworkTypes.ConsumeFoodItemRequest
@@ -64,9 +68,13 @@ local ERROR_MESSAGES: { [string]: string } = table.freeze({
 	InvalidPayload = "Permintaan tidak valid.",
 })
 
+local CLOSE_ACTION_NAME = "ProAthlete_InventoryClose"
+local CLOSE_ACTION_PRIORITY = Enum.ContextActionPriority.High.Value + 120
+
 local localPlayer = Players.LocalPlayer
 
 local refs: InventoryGuiRefs? = nil
+local modalOpenScope: CleanupScope = CleanupUtil.New()
 local lastProfile: PlayerProfile? = nil
 local openedListeners: { () -> () } = {}
 local activeItemInFlight: string? = nil
@@ -617,10 +625,36 @@ function InventoryGuiController:Open()
 	if guiRefs == nil then
 		return
 	end
+	if not isEverydayState() then
+		return
+	end
 	HudController:CloseProfileDrawer()
+	PostMatchSummaryController:Close()
+	modalOpenScope:Clean()
 	isOpen = true
 	guiRefs.modal.Visible = true
 	refreshView()
+
+	ContextActionService:BindActionAtPriority(
+		CLOSE_ACTION_NAME,
+		function(_actionName: string, inputState: Enum.UserInputState, _inputObject: InputObject): Enum.ContextActionResult
+			if inputState ~= Enum.UserInputState.Begin or UserInputService:GetFocusedTextBox() ~= nil then
+				return Enum.ContextActionResult.Pass
+			end
+			if not isOpen then
+				return Enum.ContextActionResult.Pass
+			end
+			self:Close()
+			return Enum.ContextActionResult.Sink
+		end,
+		false,
+		CLOSE_ACTION_PRIORITY,
+		Enum.KeyCode.Backspace,
+		Enum.KeyCode.ButtonB
+	)
+	modalOpenScope:AddCallback(function()
+		ContextActionService:UnbindAction(CLOSE_ACTION_NAME)
+	end)
 
 	for _, listener in openedListeners do
 		task.spawn(listener)
@@ -628,6 +662,7 @@ function InventoryGuiController:Open()
 end
 
 function InventoryGuiController:Close()
+	modalOpenScope:Clean()
 	local guiRefs = refs
 	if guiRefs == nil then
 		return
@@ -673,13 +708,22 @@ function InventoryGuiController:Init()
 	end)
 
 	UserInputService.InputBegan:Connect(function(input: InputObject, gameProcessed: boolean)
+		if UserInputService:GetFocusedTextBox() ~= nil then
+			return
+		end
+		if input.KeyCode == Enum.KeyCode.Escape and isOpen then
+			self:Close()
+			return
+		end
 		if gameProcessed then
 			return
 		end
 		if input.KeyCode == Enum.KeyCode.B then
-			self:Toggle()
-		elseif input.KeyCode == Enum.KeyCode.Escape and isOpen then
-			self:Close()
+			if isOpen then
+				self:Close()
+			elseif isEverydayState() then
+				self:Open()
+			end
 		end
 	end)
 end

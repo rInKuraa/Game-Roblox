@@ -38,9 +38,18 @@ export type RequestStartTrainingResponse = {
 	drillId: string?,
 }
 
+export type TrainingTelemetrySummary = {
+	inputCount: number,
+	hitCount: number,
+	missCount: number,
+	activeDurationSec: number,
+	maxCombo: number,
+}
+
 export type SubmitTrainingResultRequest = {
 	sessionId: string,
 	rawScore: number,
+	telemetry: TrainingTelemetrySummary,
 }
 
 export type SubmitTrainingResultResponse = {

@@ -26,6 +26,7 @@ local FoodCourtGuiController = require(script.Parent.FoodCourtGuiController)
 local HudController = require(script.Parent.HudController)
 local InteractionController = require(script.Parent.InteractionController)
 local InventoryGuiController = require(script.Parent.InventoryGuiController)
+local PostMatchSummaryController = require(script.Parent.PostMatchSummaryController)
 local ProfileSyncController = require(script.Parent.ProfileSyncController)
 
 local DrillUiUtil = require(script.Parent.TrainingDrills.DrillUiUtil)
@@ -38,11 +39,13 @@ local PowerSledDrive = require(script.Parent.TrainingDrills.PowerSledDrive)
 type CleanupScope = CleanupUtil.CleanupScope
 type DrillDefinition = TrainingConfig.DrillDefinition
 type DrillModule = DrillUiUtil.DrillModule
+type DrillStartContext = DrillUiUtil.DrillStartContext
 type InteractionContext = InteractionController.InteractionContext
 type MainAttributeId = PlayerProfileTypes.MainAttributeId
 type PlayerProfile = PlayerProfileTypes.PlayerProfile
 type RequestStartTrainingRequest = NetworkTypes.RequestStartTrainingRequest
 type RequestStartTrainingResponse = NetworkTypes.RequestStartTrainingResponse
+type TrainingTelemetrySummary = NetworkTypes.TrainingTelemetrySummary
 type SubmitTrainingResultRequest = NetworkTypes.SubmitTrainingResultRequest
 type SubmitTrainingResultResponse = NetworkTypes.SubmitTrainingResultResponse
 type CancelTrainingRequest = NetworkTypes.CancelTrainingRequest
@@ -94,6 +97,11 @@ type GuiRefs = {
 local Palette = DrillUiUtil.Palette
 
 local INPUT_SINK_ACTION_NAME = "ProAthlete_TrainingInputSink"
+local PRE_PANEL_CLOSE_ACTION_NAME = "ProAthlete_TrainingPrePanelClose"
+local SESSION_CANCEL_TOGGLE_ACTION_NAME = "ProAthlete_TrainingSessionCancelToggle"
+local RESULT_CARD_CLOSE_ACTION_NAME = "ProAthlete_TrainingResultClose"
+local MODAL_SHORTCUT_PRIORITY = Enum.ContextActionPriority.High.Value + 120
+local CANCEL_CONFIRM_YES_LABEL = "Ya, Batalkan ($25 Hangus)"
 local PRE_PANEL_EXTRA_STUDS = 4
 local RESULT_AUTO_CLOSE_SEC = 6.0
 
@@ -141,6 +149,7 @@ local SUBMIT_ERROR_MESSAGES: { [string]: string } = table.freeze({
 	SessionExpired = "Sesi latihan telah kedaluwarsa (melebihi batas waktu 45 detik).",
 	DurationTooShort = "Durasi sesi terlalu singkat dan ditolak oleh validasi server.",
 	InvalidScore = "Skor latihan tidak valid.",
+	InvalidTelemetry = "Data aktivitas latihan tidak lolos verifikasi server.",
 	RateLimited = "Pengiriman skor terlalu cepat.",
 })
 
@@ -169,6 +178,7 @@ local preSessionAttrValue: number? = nil
 local isStartRequestInFlight = false
 local isSubmittingResult = false
 local isCancellingSession = false
+local isSessionPaused = false
 local isInitialized = false
 local isStarted = false
 
@@ -728,6 +738,17 @@ local function closeResultCard()
 	end
 end
 
+local function setCancelModalVisible(visible: boolean)
+	isSessionPaused = visible
+	local guiRefs = refs
+	if guiRefs ~= nil then
+		guiRefs.cancelModal.Visible = visible
+		if not visible then
+			guiRefs.cancelConfirmYesBtn.Text = CANCEL_CONFIRM_YES_LABEL
+		end
+	end
+end
+
 local function teardownActiveSessionUi()
 	drillScope:Clean()
 	sessionScope:Clean()
@@ -736,10 +757,12 @@ local function teardownActiveSessionUi()
 	activeDrillId = nil
 	isSubmittingResult = false
 	isCancellingSession = false
+	isSessionPaused = false
 
 	local guiRefs = refs
 	if guiRefs ~= nil then
 		guiRefs.cancelModal.Visible = false
+		guiRefs.cancelConfirmYesBtn.Text = CANCEL_CONFIRM_YES_LABEL
 		guiRefs.sessionBackdrop.Visible = false
 		for _, child in guiRefs.drillContainer:GetChildren() do
 			child:Destroy()
@@ -915,12 +938,40 @@ local function showResultSummaryCard(
 	end)
 
 	resultScope:Connect(UserInputService.InputBegan, function(input: InputObject, gameProcessed: boolean)
+		if UserInputService:GetFocusedTextBox() ~= nil or not guiRefs.resultBackdrop.Visible then
+			return
+		end
+		if input.KeyCode == Enum.KeyCode.Escape then
+			closeResultCard()
+			return
+		end
 		if gameProcessed then
 			return
 		end
-		if input.KeyCode == Enum.KeyCode.Escape or input.KeyCode == Enum.KeyCode.Return then
+		if input.KeyCode == Enum.KeyCode.Return then
 			closeResultCard()
 		end
+	end)
+
+	ContextActionService:BindActionAtPriority(
+		RESULT_CARD_CLOSE_ACTION_NAME,
+		function(_actionName: string, inputState: Enum.UserInputState, _inputObject: InputObject): Enum.ContextActionResult
+			if inputState ~= Enum.UserInputState.Begin or UserInputService:GetFocusedTextBox() ~= nil then
+				return Enum.ContextActionResult.Pass
+			end
+			if not guiRefs.resultBackdrop.Visible then
+				return Enum.ContextActionResult.Pass
+			end
+			closeResultCard()
+			return Enum.ContextActionResult.Sink
+		end,
+		false,
+		MODAL_SHORTCUT_PRIORITY,
+		Enum.KeyCode.Backspace,
+		Enum.KeyCode.ButtonB
+	)
+	resultScope:AddCallback(function()
+		ContextActionService:UnbindAction(RESULT_CARD_CLOSE_ACTION_NAME)
 	end)
 end
 
@@ -931,7 +982,7 @@ local function invokeRemoteSafe(remoteName: Remotes.RemoteFunctionName, payload:
 	end)
 end
 
-local function submitDrillCompletion(rawScore: number)
+local function submitDrillCompletion(rawScore: number, telemetry: TrainingTelemetrySummary)
 	if isSubmittingResult or isCancellingSession then
 		return
 	end
@@ -943,6 +994,7 @@ local function submitDrillCompletion(rawScore: number)
 	end
 
 	isSubmittingResult = true
+	isSessionPaused = false
 	local oldVal = preSessionAttrValue
 	local clampedIntScore =
 		math.clamp(math.floor(rawScore + 0.5), TrainingConfig.MinRawScore, TrainingConfig.MaxRawScore)
@@ -959,6 +1011,7 @@ local function submitDrillCompletion(rawScore: number)
 		local payload: SubmitTrainingResultRequest = {
 			sessionId = sessionId,
 			rawScore = clampedIntScore,
+			telemetry = telemetry,
 		}
 
 		local ok, rawResponse = invokeRemoteSafe("SubmitTrainingResult", payload)
@@ -1000,20 +1053,57 @@ local function confirmCancelActiveSession()
 	end
 
 	isCancellingSession = true
-	drillScope:Clean()
+	isSessionPaused = true
+	local guiRefs = refs
+	if guiRefs ~= nil then
+		guiRefs.cancelConfirmYesBtn.Text = "Membatalkan..."
+	end
 
 	task.spawn(function()
 		local payload: CancelTrainingRequest = {
 			sessionId = sessionId,
 		}
 
-		invokeRemoteSafe("CancelTraining", payload)
+		local ok, rawResponse = invokeRemoteSafe("CancelTraining", payload)
+
+		if activeSessionId ~= sessionId then
+			return
+		end
+
+		if ok and type(rawResponse) == "table" then
+			local response = rawResponse :: CancelTrainingResponse
+			if response.ok then
+				teardownActiveSessionUi()
+				HudController:ShowNotification(
+					"Latihan Dibatalkan",
+					"Sesi dihentikan. Biaya $25 Cash tidak kembali; Energy & Fatigue tetap aman.",
+					"Info"
+				)
+				return
+			end
+		end
+
+		local currentState = localPlayer:GetAttribute("ActivityState")
+		if currentState == "InTrainingMiniGame" then
+			isCancellingSession = false
+			isSessionPaused = true
+			local currentGui = refs
+			if currentGui ~= nil then
+				currentGui.cancelConfirmYesBtn.Text = CANCEL_CONFIRM_YES_LABEL
+				currentGui.cancelModal.Visible = true
+			end
+			local reasonMsg = if ok and type(rawResponse) == "table" and rawResponse.reason == "RateLimited"
+				then "Terlalu cepat. Tunggu sebentar lalu coba batalkan lagi."
+				else "Gagal membatalkan sesi di server. Coba lagi atau lanjutkan latihan."
+			HudController:ShowNotification("Pembatalan Gagal", reasonMsg, "Error")
+			return
+		end
 
 		teardownActiveSessionUi()
 		HudController:ShowNotification(
-			"Latihan Dibatalkan",
-			"Sesi dihentikan. Biaya $25 Cash tidak kembali; Energy & Fatigue tetap aman.",
-			"Info"
+			"Sesi Latihan Berakhir",
+			"Sesi latihan sudah ditutup oleh server.",
+			"Warning"
 		)
 	end)
 end
@@ -1046,6 +1136,7 @@ local function mountMiniGameSession(sessionId: string, attributeId: MainAttribut
 	HudController:CloseProfileDrawer()
 	FoodCourtGuiController:Close()
 	InventoryGuiController:Close()
+	PostMatchSummaryController:Close()
 	HudController:SetVisible(false)
 	sessionScope:AddCallback(function()
 		HudController:SetVisible(true)
@@ -1087,14 +1178,58 @@ local function mountMiniGameSession(sessionId: string, attributeId: MainAttribut
 	guiRefs.sessionStageStroke.Color = accent
 	guiRefs.sessionTitleLabel.Text =
 		string.format("%s  ·  %s", string.upper(drillDef.displayName), string.upper(attributeId))
+	isSessionPaused = false
 	guiRefs.cancelModal.Visible = false
+	guiRefs.cancelConfirmYesBtn.Text = CANCEL_CONFIRM_YES_LABEL
 	guiRefs.sessionBackdrop.Visible = true
+
+	local function toggleCancelModal()
+		if activeSessionId == nil or isSubmittingResult or isCancellingSession then
+			return
+		end
+		setCancelModalVisible(not isSessionPaused)
+	end
+
+	sessionScope:Connect(UserInputService.InputBegan, function(input: InputObject, _gameProcessed: boolean)
+		if UserInputService:GetFocusedTextBox() ~= nil or not guiRefs.sessionBackdrop.Visible then
+			return
+		end
+		if input.KeyCode == Enum.KeyCode.Escape then
+			toggleCancelModal()
+		end
+	end)
+
+	ContextActionService:BindActionAtPriority(
+		SESSION_CANCEL_TOGGLE_ACTION_NAME,
+		function(_actionName: string, inputState: Enum.UserInputState, _inputObject: InputObject): Enum.ContextActionResult
+			if inputState ~= Enum.UserInputState.Begin or UserInputService:GetFocusedTextBox() ~= nil then
+				return Enum.ContextActionResult.Pass
+			end
+			if not guiRefs.sessionBackdrop.Visible then
+				return Enum.ContextActionResult.Pass
+			end
+			toggleCancelModal()
+			return Enum.ContextActionResult.Sink
+		end,
+		false,
+		MODAL_SHORTCUT_PRIORITY,
+		Enum.KeyCode.Backspace,
+		Enum.KeyCode.ButtonB
+	)
+	sessionScope:AddCallback(function()
+		ContextActionService:UnbindAction(SESSION_CANCEL_TOGGLE_ACTION_NAME)
+	end)
 
 	for _, child in guiRefs.drillContainer:GetChildren() do
 		child:Destroy()
 	end
 
-	drillModule.Start(guiRefs.drillContainer, drillScope, submitDrillCompletion)
+	local drillContext: DrillStartContext = {
+		isPaused = function(): boolean
+			return isSessionPaused
+		end,
+	}
+	drillModule.Start(guiRefs.drillContainer, drillScope, submitDrillCompletion, drillContext)
 end
 
 local function requestStartTrainingFromPanel()
@@ -1183,6 +1318,7 @@ local function openPrePanel(context: InteractionContext)
 	HudController:CloseProfileDrawer()
 	FoodCourtGuiController:Close()
 	InventoryGuiController:Close()
+	PostMatchSummaryController:Close()
 
 	pendingPreContext = context
 	refreshPrePanelContent()
@@ -1215,13 +1351,34 @@ local function openPrePanel(context: InteractionContext)
 		end
 	end)
 
-	prePanelScope:Connect(UserInputService.InputBegan, function(input: InputObject, gameProcessed: boolean)
-		if gameProcessed then
+	prePanelScope:Connect(UserInputService.InputBegan, function(input: InputObject, _gameProcessed: boolean)
+		if UserInputService:GetFocusedTextBox() ~= nil or not guiRefs.preBackdrop.Visible then
 			return
 		end
-		if input.KeyCode == Enum.KeyCode.Escape then
+		if input.KeyCode == Enum.KeyCode.Escape and not isStartRequestInFlight then
 			closePrePanel()
 		end
+	end)
+
+	ContextActionService:BindActionAtPriority(
+		PRE_PANEL_CLOSE_ACTION_NAME,
+		function(_actionName: string, inputState: Enum.UserInputState, _inputObject: InputObject): Enum.ContextActionResult
+			if inputState ~= Enum.UserInputState.Begin or UserInputService:GetFocusedTextBox() ~= nil then
+				return Enum.ContextActionResult.Pass
+			end
+			if not guiRefs.preBackdrop.Visible or isStartRequestInFlight then
+				return Enum.ContextActionResult.Pass
+			end
+			closePrePanel()
+			return Enum.ContextActionResult.Sink
+		end,
+		false,
+		MODAL_SHORTCUT_PRIORITY,
+		Enum.KeyCode.Backspace,
+		Enum.KeyCode.ButtonB
+	)
+	prePanelScope:AddCallback(function()
+		ContextActionService:UnbindAction(PRE_PANEL_CLOSE_ACTION_NAME)
 	end)
 end
 
@@ -1256,12 +1413,14 @@ function TrainingMiniGameController:Init()
 
 	guiRefs.sessionCancelButton.Activated:Connect(function()
 		if activeSessionId ~= nil and not isSubmittingResult and not isCancellingSession then
-			guiRefs.cancelModal.Visible = true
+			setCancelModalVisible(true)
 		end
 	end)
 
 	guiRefs.cancelConfirmNoBtn.Activated:Connect(function()
-		guiRefs.cancelModal.Visible = false
+		if not isCancellingSession then
+			setCancelModalVisible(false)
+		end
 	end)
 
 	guiRefs.cancelConfirmYesBtn.Activated:Connect(confirmCancelActiveSession)

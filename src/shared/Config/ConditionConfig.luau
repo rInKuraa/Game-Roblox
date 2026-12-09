@@ -19,6 +19,10 @@ export type RecoveryActionConfig = {
 	clearInjury: boolean,
 	resetInjuryRisk: boolean,
 	maxInteractionDistanceStuds: number,
+	cooldownSec: number,
+	energyBelowThreshold: number?,
+	fatigueAboveThreshold: number?,
+	requiresInjuryRiskAboveZero: boolean?,
 }
 
 local Thresholds = table.freeze({
@@ -105,6 +109,10 @@ local RecoveryActions: {
 			clearInjury = false,
 			resetInjuryRisk = false,
 			maxInteractionDistanceStuds = 14,
+			cooldownSec = 60,
+			energyBelowThreshold = 95,
+			fatigueAboveThreshold = 5,
+			requiresInjuryRiskAboveZero = nil,
 		}),
 		GymRecovery = table.freeze({
 			durationSec = 15,
@@ -117,6 +125,10 @@ local RecoveryActions: {
 			clearInjury = false,
 			resetInjuryRisk = false,
 			maxInteractionDistanceStuds = 14,
+			cooldownSec = 45,
+			energyBelowThreshold = nil,
+			fatigueAboveThreshold = 5,
+			requiresInjuryRiskAboveZero = true,
 		}),
 		MedicalPaid = table.freeze({
 			durationSec = 2,
@@ -129,6 +141,10 @@ local RecoveryActions: {
 			clearInjury = true,
 			resetInjuryRisk = true,
 			maxInteractionDistanceStuds = 14,
+			cooldownSec = 0,
+			energyBelowThreshold = nil,
+			fatigueAboveThreshold = nil,
+			requiresInjuryRiskAboveZero = nil,
 		}),
 		MedicalFree = table.freeze({
 			durationSec = 30,
@@ -141,6 +157,10 @@ local RecoveryActions: {
 			clearInjury = true,
 			resetInjuryRisk = true,
 			maxInteractionDistanceStuds = 14,
+			cooldownSec = 0,
+			energyBelowThreshold = nil,
+			fatigueAboveThreshold = nil,
+			requiresInjuryRiskAboveZero = nil,
 		}),
 	})
 

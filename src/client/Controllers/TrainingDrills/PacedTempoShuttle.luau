@@ -13,6 +13,8 @@ local DrillUiUtil = require(script.Parent.DrillUiUtil)
 type CleanupScope = DrillUiUtil.CleanupScope
 type DrillCompleteCallback = DrillUiUtil.DrillCompleteCallback
 type DrillModule = DrillUiUtil.DrillModule
+type DrillStartContext = DrillUiUtil.DrillStartContext
+type TrainingTelemetrySummary = DrillUiUtil.TrainingTelemetrySummary
 
 local Palette = DrillUiUtil.Palette
 
@@ -23,7 +25,15 @@ local FULL_SCORE_RATIO = 0.90
 
 local PacedTempoShuttle: DrillModule = {
 	Id = "PacedTempoShuttle",
-	Start = function(container: Frame, cleanup: CleanupScope, onComplete: DrillCompleteCallback)
+	Start = function(
+		container: Frame,
+		cleanup: CleanupScope,
+		onComplete: DrillCompleteCallback,
+		context: DrillStartContext?
+	)
+		local function isPaused(): boolean
+			return context ~= nil and context.isPaused()
+		end
 		local accent = Palette.Cyan
 		local hud = DrillUiUtil.createHudStrip(container, cleanup, accent)
 
@@ -194,11 +204,14 @@ local PacedTempoShuttle: DrillModule = {
 		end
 
 		DrillUiUtil.bindHoldInput(cleanup, holdButton, function(isHeld: boolean)
+			if isHeld and isPaused() then
+				return
+			end
 			isPointerHeld = isHeld
 		end)
 
 		cleanup:Connect(UserInputService.InputBegan, function(input: InputObject)
-			if DrillUiUtil.isTypingInTextBox() then
+			if DrillUiUtil.isTypingInTextBox() or isPaused() then
 				return
 			end
 			if
@@ -226,12 +239,21 @@ local PacedTempoShuttle: DrillModule = {
 		end)
 
 		local elapsedSec = 0
+		local activeDurationSec = 0
 		local currentPace = 50.0
 		local paceVelocity = 0.0
 		local shuttlePhase = 0.0
 		local weightedInZoneSec = 0.0
 		local feedbackTimer = 0.0
 		local lastZoneState = ""
+		local inputCount = 0
+		local hitCount = 0
+		local missCount = 0
+		local combo = 0
+		local maxCombo = 0
+		local wasHolding = false
+		local pendingCorrectionInput = false
+		local wasPausedLastFrame = false
 		local finished = false
 
 		local function sampleTargetCenter(t: number): number
@@ -260,9 +282,20 @@ local PacedTempoShuttle: DrillModule = {
 			if finished then
 				return
 			end
+			if isPaused() then
+				if not wasPausedLastFrame then
+					wasPausedLastFrame = true
+					table.clear(heldKeys)
+					isPointerHeld = false
+					wasHolding = false
+				end
+				return
+			end
+			wasPausedLastFrame = false
 
 			local clampedDt = math.min(dt, 0.1)
 			elapsedSec += clampedDt
+			activeDurationSec += clampedDt
 			feedbackTimer += clampedDt
 
 			local holding = isHolding()
@@ -281,6 +314,33 @@ local PacedTempoShuttle: DrillModule = {
 
 			local targetCenter = sampleTargetCenter(elapsedSec)
 			local diff = math.abs(currentPace - targetCenter)
+			local inZone = diff <= EDGE_HALF_BAND
+
+			if holding ~= wasHolding then
+				wasHolding = holding
+				if pendingCorrectionInput then
+					pendingCorrectionInput = false
+					missCount += 1
+					combo = 0
+				end
+				inputCount += 1
+				if inZone then
+					hitCount += 1
+					combo += 1
+					if combo > maxCombo then
+						maxCombo = combo
+					end
+				else
+					pendingCorrectionInput = true
+				end
+			elseif pendingCorrectionInput and inZone then
+				pendingCorrectionInput = false
+				hitCount += 1
+				combo += 1
+				if combo > maxCombo then
+					maxCombo = combo
+				end
+			end
 
 			local zoneState: string
 			if diff <= CORE_HALF_BAND then
@@ -344,9 +404,21 @@ local PacedTempoShuttle: DrillModule = {
 
 			if elapsedSec >= TOTAL_DURATION_SEC then
 				finished = true
-				local finalScore = computeFinalScore()
+				if pendingCorrectionInput then
+					pendingCorrectionInput = false
+					missCount += 1
+					combo = 0
+				end
+				local finalScore = if inputCount > 0 and hitCount > 0 then computeFinalScore() else 0
 				DrillUiUtil.updateHudStrip(hud, finalScore, 0, TOTAL_DURATION_SEC)
-				onComplete(finalScore)
+				local telemetry: TrainingTelemetrySummary = {
+					inputCount = inputCount,
+					hitCount = hitCount,
+					missCount = missCount,
+					activeDurationSec = activeDurationSec,
+					maxCombo = maxCombo,
+				}
+				onComplete(finalScore, telemetry)
 				return
 			end
 

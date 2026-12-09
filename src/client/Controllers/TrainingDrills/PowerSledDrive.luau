@@ -12,6 +12,8 @@ local DrillUiUtil = require(script.Parent.DrillUiUtil)
 type CleanupScope = DrillUiUtil.CleanupScope
 type DrillCompleteCallback = DrillUiUtil.DrillCompleteCallback
 type DrillModule = DrillUiUtil.DrillModule
+type DrillStartContext = DrillUiUtil.DrillStartContext
+type TrainingTelemetrySummary = DrillUiUtil.TrainingTelemetrySummary
 
 local Palette = DrillUiUtil.Palette
 
@@ -29,7 +31,15 @@ local HIT_HALF_WIDTH = 0.275
 
 local PowerSledDrive: DrillModule = {
 	Id = "PowerSledDrive",
-	Start = function(container: Frame, cleanup: CleanupScope, onComplete: DrillCompleteCallback)
+	Start = function(
+		container: Frame,
+		cleanup: CleanupScope,
+		onComplete: DrillCompleteCallback,
+		context: DrillStartContext?
+	)
+		local function isPaused(): boolean
+			return context ~= nil and context.isPaused()
+		end
 		local accent = Color3.fromRGB(239, 68, 68)
 		local hud = DrillUiUtil.createHudStrip(container, cleanup, accent)
 
@@ -220,6 +230,7 @@ local PowerSledDrive: DrillModule = {
 		cleanup:AddInstance(pushButton)
 
 		local elapsedSec = 0
+		local activeDurationSec = 0
 		local needlePhase = 0
 		local needlePos = 0.5
 		local hasLaunched = false
@@ -230,6 +241,10 @@ local PowerSledDrive: DrillModule = {
 		local strokeCount = 0
 		local strokeQualitySum = 0
 		local rhythmStreak = 0
+		local maxCombo = 0
+		local inputCount = 0
+		local hitCount = 0
+		local missCount = 0
 		local finished = false
 
 		local function computeCurrentRawScore(): number
@@ -256,7 +271,7 @@ local PowerSledDrive: DrillModule = {
 		end
 
 		local function handlePress()
-			if finished then
+			if finished or isPaused() then
 				return
 			end
 
@@ -266,22 +281,40 @@ local PowerSledDrive: DrillModule = {
 					return
 				end
 				hasLaunched = true
+				inputCount += 1
 				local offset = math.abs(needlePos - 0.5)
 				if offset <= PERFECT_HALF_WIDTH then
 					launchScore = 200
 					sledVelocity = 3.2
+					hitCount += 1
+					rhythmStreak += 1
+					if rhythmStreak > maxCombo then
+						maxCombo = rhythmStreak
+					end
 					DrillUiUtil.flashJudgment(hud, "EXPLOSIVE LAUNCH! (+200)", "Perfect")
 				elseif offset <= GOOD_HALF_WIDTH then
 					launchScore = 150
 					sledVelocity = 2.4
+					hitCount += 1
+					rhythmStreak += 1
+					if rhythmStreak > maxCombo then
+						maxCombo = rhythmStreak
+					end
 					DrillUiUtil.flashJudgment(hud, "STRONG LAUNCH! (+150)", "Good")
 				elseif offset <= HIT_HALF_WIDTH then
 					launchScore = 100
 					sledVelocity = 1.6
+					hitCount += 1
+					rhythmStreak += 1
+					if rhythmStreak > maxCombo then
+						maxCombo = rhythmStreak
+					end
 					DrillUiUtil.flashJudgment(hud, "DECENT LAUNCH (+100)", "Hit")
 				else
 					launchScore = 55
 					sledVelocity = 0.9
+					missCount += 1
+					rhythmStreak = 0
 					DrillUiUtil.flashJudgment(hud, "EARLY / LATE LAUNCH (+55)", "Miss")
 				end
 				pushButton.Text = "TERLUNCUR! TUNGGU FASE DRIVE..."
@@ -294,18 +327,24 @@ local PowerSledDrive: DrillModule = {
 				return
 			end
 			strokeCooldown = DRIVE_STROKE_COOLDOWN_SEC
+			inputCount += 1
 
 			local offset = math.abs(needlePos - 0.5)
 			local labelText, tone, quality, impulse = evaluateNeedleOffset(offset)
 			strokeCount += 1
 
 			if impulse > 0 then
+				hitCount += 1
 				rhythmStreak += 1
+				if rhythmStreak > maxCombo then
+					maxCombo = rhythmStreak
+				end
 				local streakBonus = math.min(rhythmStreak, 6) * 0.02
 				strokeQualitySum += math.min(1.0, quality + streakBonus)
 				sledVelocity = math.clamp(sledVelocity + impulse, 0, 3.6)
 				DrillUiUtil.flashJudgment(hud, string.format("%s  (x%d)", labelText, rhythmStreak), tone)
 			else
+				missCount += 1
 				rhythmStreak = 0
 				strokeQualitySum += quality
 				sledVelocity = math.max(0, sledVelocity + impulse)
@@ -316,7 +355,7 @@ local PowerSledDrive: DrillModule = {
 		DrillUiUtil.bindInstantPress(cleanup, pushButton, handlePress)
 
 		cleanup:Connect(UserInputService.InputBegan, function(input: InputObject)
-			if DrillUiUtil.isTypingInTextBox() then
+			if DrillUiUtil.isTypingInTextBox() or isPaused() then
 				return
 			end
 			if input.KeyCode == Enum.KeyCode.Space or input.KeyCode == Enum.KeyCode.Return then
@@ -325,19 +364,21 @@ local PowerSledDrive: DrillModule = {
 		end)
 
 		cleanup:Connect(RunService.RenderStepped, function(dt: number)
-			if finished then
+			if finished or isPaused() then
 				return
 			end
 
 			local clampedDt = math.min(dt, 0.1)
 			local prevElapsed = elapsedSec
 			elapsedSec += clampedDt
+			activeDurationSec += clampedDt
 			strokeCooldown = math.max(0, strokeCooldown - clampedDt)
 
 			-- Transisi otomatis ke Fase 2 tepat di t = 4.0s bila pemain belum menekan saat Launch
 			if prevElapsed < LAUNCH_END_SEC and elapsedSec >= LAUNCH_END_SEC then
 				if not hasLaunched then
 					hasLaunched = true
+					rhythmStreak = 0
 					launchScore = 40
 					sledVelocity = 0.7
 					DrillUiUtil.flashJudgment(hud, "TERLAMBAT START! DORONG SEKARANG!", "Miss")
@@ -402,12 +443,22 @@ local PowerSledDrive: DrillModule = {
 			velocityLabel.Text = string.format("LAJU: %.1f m/s", sledVelocity)
 
 			local currentScore = computeCurrentRawScore()
-			DrillUiUtil.updateHudStrip(hud, currentScore, TOTAL_DURATION_SEC - elapsedSec, TOTAL_DURATION_SEC)
-
 			if elapsedSec >= TOTAL_DURATION_SEC then
 				finished = true
-				onComplete(currentScore)
+				local finalScore = if inputCount > 0 and hitCount > 0 then currentScore else 0
+				DrillUiUtil.updateHudStrip(hud, finalScore, 0, TOTAL_DURATION_SEC)
+				local telemetry: TrainingTelemetrySummary = {
+					inputCount = inputCount,
+					hitCount = hitCount,
+					missCount = missCount,
+					activeDurationSec = activeDurationSec,
+					maxCombo = maxCombo,
+				}
+				onComplete(finalScore, telemetry)
+				return
 			end
+
+			DrillUiUtil.updateHudStrip(hud, currentScore, TOTAL_DURATION_SEC - elapsedSec, TOTAL_DURATION_SEC)
 		end)
 	end,
 }

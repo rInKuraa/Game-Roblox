@@ -25,6 +25,13 @@ export type RemoteEventName =
 
 export type UnreliableRemoteEventName = "RaceSnapshot"
 
+export type RateLimitedRemoteName =
+	RemoteFunctionName
+	| "RaceStartReaction"
+	| "SetRunMode"
+	| "TriggerChestLean"
+	| "RequestReturnFromMatch"
+
 local FOLDER_NAME = "Remotes"
 local CLIENT_WAIT_TIMEOUT_SEC = 15
 
@@ -183,11 +190,17 @@ function Remotes.GetUnreliableEvent(name: UnreliableRemoteEventName): Unreliable
 	return inst
 end
 
-function Remotes.CheckRateLimit(player: Player, remoteName: string): boolean
+function Remotes.CheckRateLimit(player: Player, remoteName: RateLimitedRemoteName): boolean
 	assert(RunService:IsServer(), "[Remotes] CheckRateLimit() hanya boleh dipanggil dari server.")
 	local minInterval = RATE_LIMIT_INTERVALS[remoteName]
 	if minInterval == nil or minInterval <= 0 then
-		return true
+		warn(
+			string.format(
+				"[Remotes] Rate limit tidak terdaftar untuk remote '%s' (fail-closed).",
+				tostring(remoteName)
+			)
+		)
+		return false
 	end
 
 	local userId = player.UserId

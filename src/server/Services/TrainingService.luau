@@ -43,6 +43,14 @@ local activeTokensByUser: { [number]: TrainingSessionToken } = {}
 local isInitialized = false
 local isStarted = false
 
+local function isFiniteNonNegativeNumber(value: any): boolean
+	return typeof(value) == "number" and value == value and value ~= math.huge and value ~= -math.huge and value >= 0
+end
+
+local function isNonNegativeInteger(value: any): boolean
+	return isFiniteNonNegativeNumber(value) and math.floor(value :: number) == value
+end
+
 local function isValidRawScore(value: any): boolean
 	return typeof(value) == "number"
 		and value == value
@@ -50,6 +58,80 @@ local function isValidRawScore(value: any): boolean
 		and value ~= -math.huge
 		and value >= TrainingConfig.MinRawScore
 		and value <= TrainingConfig.MaxRawScore
+end
+
+local function validateTrainingTelemetry(
+	token: TrainingSessionToken,
+	validScore: number,
+	elapsed: number,
+	telemetry: any
+): boolean
+	if type(telemetry) ~= "table" then
+		return false
+	end
+
+	local inputCount = telemetry.inputCount
+	local hitCount = telemetry.hitCount
+	local missCount = telemetry.missCount
+	local activeDurationSec = telemetry.activeDurationSec
+	local maxCombo = telemetry.maxCombo
+
+	if
+		not isNonNegativeInteger(inputCount)
+		or not isNonNegativeInteger(hitCount)
+		or not isNonNegativeInteger(missCount)
+		or not isFiniteNonNegativeNumber(activeDurationSec)
+		or not isNonNegativeInteger(maxCombo)
+	then
+		return false
+	end
+
+	local drillDef = TrainingConfig.Drills[token.drillId]
+	if drillDef == nil or drillDef.telemetryBounds == nil then
+		return false
+	end
+	local bounds = drillDef.telemetryBounds
+
+	local inputs = inputCount :: number
+	local hits = hitCount :: number
+	local misses = missCount :: number
+	local activeDur = activeDurationSec :: number
+	local combo = maxCombo :: number
+
+	if combo > hits then
+		return false
+	end
+
+	-- Toleransi jeda eksplisit: durasi aktif >= minActiveDurationSec dan <= elapsed + 2.0s
+	if activeDur < bounds.minActiveDurationSec then
+		return false
+	end
+	if activeDur > (elapsed + TrainingConfig.TelemetryDurationGraceSec) then
+		return false
+	end
+	if activeDur > (token.maxDurationSec + TIMEOUT_GRACE_SEC) then
+		return false
+	end
+
+	local maxAllowedInputs = bounds.maxInputsPerSec * math.max(activeDur, 1) + TrainingConfig.TelemetryInputMargin
+	if inputs > maxAllowedInputs then
+		return false
+	end
+
+	if (hits + misses) > (inputs + TrainingConfig.TelemetryHitMissMargin) then
+		return false
+	end
+
+	if validScore > 0 then
+		if inputs < bounds.minInputsForAnyScore or hits <= 0 then
+			return false
+		end
+		if validScore > (hits * bounds.maxScorePerHitCap) then
+			return false
+		end
+	end
+
+	return true
 end
 
 local function resolveDrillForAttribute(attributeId: MainAttributeId, requestedDrillId: any): DrillDefinition?
@@ -261,7 +343,12 @@ function TrainingService:StartSession(
 	}
 end
 
-function TrainingService:SubmitResult(player: Player, sessionId: string, rawScore: any): SubmitTrainingResultResponse
+function TrainingService:SubmitResult(
+	player: Player,
+	sessionId: string,
+	rawScore: any,
+	telemetry: any
+): SubmitTrainingResultResponse
 	local userId = player.UserId
 	local token = activeTokensByUser[userId]
 
@@ -320,6 +407,21 @@ function TrainingService:SubmitResult(player: Player, sessionId: string, rawScor
 		return {
 			ok = false,
 			reason = "SessionExpired",
+			tier = nil,
+			statGain = nil,
+			newValue = nil,
+		}
+	end
+
+	-- Cross-check telemetri anti-cheat terhadap batas kewajaran drill & toleransi jeda modal batal
+	if not validateTrainingTelemetry(token, validScore, elapsed, telemetry) then
+		activeTokensByUser[userId] = nil
+		if PlayerStateService:GetState(player) == "InTrainingMiniGame" then
+			PlayerStateService:ResetToATDC(player, "TrainingInvalidTelemetry")
+		end
+		return {
+			ok = false,
+			reason = "InvalidTelemetry",
 			tier = nil,
 			statGain = nil,
 			newValue = nil,
@@ -509,7 +611,7 @@ function TrainingService:Init()
 			}
 		end
 
-		return self:SubmitResult(player, payload.sessionId, payload.rawScore)
+		return self:SubmitResult(player, payload.sessionId, payload.rawScore, payload.telemetry)
 	end
 
 	local cancelRemote = Remotes.GetFunction("CancelTraining")

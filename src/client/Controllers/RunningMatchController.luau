@@ -35,6 +35,7 @@ local FoodCourtGuiController = require(script.Parent.FoodCourtGuiController)
 local HudController = require(script.Parent.HudController)
 local InteractionController = require(script.Parent.InteractionController)
 local InventoryGuiController = require(script.Parent.InventoryGuiController)
+local PostMatchSummaryController = require(script.Parent.PostMatchSummaryController)
 local ProfileSyncController = require(script.Parent.ProfileSyncController)
 local TrainingMiniGameController = require(script.Parent.TrainingMiniGameController)
 local DrillUiUtil = require(script.Parent.TrainingDrills.DrillUiUtil)
@@ -123,6 +124,8 @@ type GuiRefs = {
 	lobbyLeaveBtn: TextButton,
 	-- 3. HUD Pertandingan Lari Aktif
 	raceLayer: Frame,
+	topTelemetry: Frame,
+	topTelemetryConstraint: UISizeConstraint,
 	placementLabel: TextLabel,
 	laneLabel: TextLabel,
 	remainingLabel: TextLabel,
@@ -133,9 +136,12 @@ type GuiRefs = {
 	sectorLabel: TextLabel,
 	calloutLabel: TextLabel,
 	feedbackPill: Frame,
+	feedbackPillConstraint: UISizeConstraint,
 	feedbackStroke: UIStroke,
 	feedbackLabel: TextLabel,
 	-- 3 Bar Fisiologi
+	physCard: Frame,
+	physCardConstraint: UISizeConstraint,
 	staminaFill: Frame,
 	staminaValue: TextLabel,
 	momentumFill: Frame,
@@ -153,9 +159,12 @@ type GuiRefs = {
 	tieUpVignette: Frame,
 	tieUpEdges: { Frame },
 	tieUpBanner: Frame,
+	tieUpBannerConstraint: UISizeConstraint,
 	tieUpBannerStroke: UIStroke,
 	finishFlashOverlay: Frame,
 	-- Kontrol 3-Tombol + Aksi Kontekstual
+	controlsPanel: Frame,
+	controlsPanelConstraint: UISizeConstraint,
 	actionButton: TextButton,
 	actionStroke: UIStroke,
 	modeButtons: { [ActiveRunMode]: ModeButtonRefs },
@@ -181,6 +190,9 @@ local INPUT_ACTION_MODE_RUN = "ProAthlete_RaceModeRun"
 local INPUT_ACTION_MODE_SPRINT = "ProAthlete_RaceModeSprint"
 local INPUT_ACTION_CONTEXT = "ProAthlete_RaceStartOrLean"
 local INPUT_ACTION_SINK = "ProAthlete_RaceMovementSink"
+local INPUT_ACTION_REG_CLOSE = "ProAthlete_RaceRegModalClose"
+local REG_CLOSE_SHORTCUT_PRIORITY = Enum.ContextActionPriority.High.Value + 120
+local PORTRAIT_WIDTH_THRESHOLD_PX = 410
 
 local REG_AUTO_CLOSE_EXTRA_STUDS = 4
 local MODE_SEND_MIN_INTERVAL_SEC = 0.105
@@ -1036,7 +1048,7 @@ local function buildGui(): GuiRefs
 		0.14
 	)
 	topTelemetry.AnchorPoint = Vector2.new(0.5, 0)
-	DrillUiUtil.addSizeConstraint(topTelemetry, Vector2.new(280, 52), Vector2.new(680, 82))
+	local topTelemetryConstraint = DrillUiUtil.addSizeConstraint(topTelemetry, Vector2.new(280, 52), Vector2.new(680, 82))
 	DrillUiUtil.addCorner(topTelemetry, 0.18, 0)
 	DrillUiUtil.addStroke(topTelemetry, Palette.Cyan, 1.5, 0.35)
 
@@ -1168,7 +1180,7 @@ local function buildGui(): GuiRefs
 	tieUpBanner.AnchorPoint = Vector2.new(0.5, 0.5)
 	tieUpBanner.Visible = false
 	tieUpBanner.ZIndex = 16
-	DrillUiUtil.addSizeConstraint(tieUpBanner, Vector2.new(220, 30), Vector2.new(460, 44))
+	local tieUpBannerConstraint = DrillUiUtil.addSizeConstraint(tieUpBanner, Vector2.new(220, 30), Vector2.new(460, 44))
 	DrillUiUtil.addCorner(tieUpBanner, 0.35, 0)
 	local tieUpBannerStroke = DrillUiUtil.addStroke(tieUpBanner, Palette.Red, 2.2, 0.05)
 	DrillUiUtil.newLabel(
@@ -1195,7 +1207,7 @@ local function buildGui(): GuiRefs
 	)
 	feedbackPill.AnchorPoint = Vector2.new(0.5, 0.5)
 	feedbackPill.Visible = false
-	DrillUiUtil.addSizeConstraint(feedbackPill, Vector2.new(230, 30), Vector2.new(540, 48))
+	local feedbackPillConstraint = DrillUiUtil.addSizeConstraint(feedbackPill, Vector2.new(230, 30), Vector2.new(540, 48))
 	DrillUiUtil.addCorner(feedbackPill, 0.4, 0)
 	local feedbackStroke = DrillUiUtil.addStroke(feedbackPill, Palette.GreenBright, 1.8, 0.2)
 	local feedbackLabel = DrillUiUtil.newLabel(
@@ -1221,7 +1233,7 @@ local function buildGui(): GuiRefs
 		0.14
 	)
 	physCard.AnchorPoint = Vector2.new(0, 1)
-	DrillUiUtil.addSizeConstraint(physCard, Vector2.new(175, 96), Vector2.new(400, 158))
+	local physCardConstraint = DrillUiUtil.addSizeConstraint(physCard, Vector2.new(175, 96), Vector2.new(400, 158))
 	DrillUiUtil.addCorner(physCard, 0.10, 0)
 	DrillUiUtil.addStroke(physCard, Palette.Cyan, 1.4, 0.45)
 
@@ -1254,7 +1266,8 @@ local function buildGui(): GuiRefs
 		1
 	)
 	controlsPanel.AnchorPoint = Vector2.new(1, 1)
-	DrillUiUtil.addSizeConstraint(controlsPanel, Vector2.new(215, 116), Vector2.new(470, 194))
+	local controlsPanelConstraint =
+		DrillUiUtil.addSizeConstraint(controlsPanel, Vector2.new(215, 116), Vector2.new(470, 194))
 
 	local actionButton = Instance.new("TextButton")
 	actionButton.Name = "ContextActionButton"
@@ -1379,6 +1392,8 @@ local function buildGui(): GuiRefs
 		lobbyStartNowBtn = lobbyStartNowBtn,
 		lobbyLeaveBtn = lobbyLeaveBtn,
 		raceLayer = raceLayer,
+		topTelemetry = topTelemetry,
+		topTelemetryConstraint = topTelemetryConstraint,
 		placementLabel = placementLabel,
 		laneLabel = laneLabel,
 		remainingLabel = remainingLabel,
@@ -1389,8 +1404,11 @@ local function buildGui(): GuiRefs
 		sectorLabel = sectorLabel,
 		calloutLabel = calloutLabel,
 		feedbackPill = feedbackPill,
+		feedbackPillConstraint = feedbackPillConstraint,
 		feedbackStroke = feedbackStroke,
 		feedbackLabel = feedbackLabel,
+		physCard = physCard,
+		physCardConstraint = physCardConstraint,
 		staminaFill = staminaFill,
 		staminaValue = staminaValue,
 		momentumFill = momentumFill,
@@ -1407,8 +1425,11 @@ local function buildGui(): GuiRefs
 		tieUpVignette = tieUpVignette,
 		tieUpEdges = tieUpEdges,
 		tieUpBanner = tieUpBanner,
+		tieUpBannerConstraint = tieUpBannerConstraint,
 		tieUpBannerStroke = tieUpBannerStroke,
 		finishFlashOverlay = finishFlashOverlay,
+		controlsPanel = controlsPanel,
+		controlsPanelConstraint = controlsPanelConstraint,
 		actionButton = actionButton,
 		actionStroke = actionStroke,
 		modeButtons = modeButtons,
@@ -1574,6 +1595,36 @@ local function spawnClientFinishTape(eventType: EventType)
 	finishTapeRight = createTapeHalf("ClientFinishTapeRight", midPos + lateralUnit * (halfSpan * 0.5))
 end
 
+local function snapClientFinishTape(eventType: EventType, winnerLane: number)
+	if finishTapeSnapped then
+		return
+	end
+	finishTapeSnapped = true
+
+	local finishCfg = AudioVisualConfig.Visuals.FinishLine
+	local finishCf = TrackSplineUtil.GetFinishLineCFrame(eventType, winnerLane)
+	local forward = finishCf.LookVector
+	local snapInfo = TweenInfo.new(finishCfg.TapeSnapDurationSec, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
+
+	local leftPart = finishTapeLeft
+	if leftPart ~= nil and leftPart.Parent ~= nil then
+		local outLeft = -leftPart.CFrame.RightVector
+		playMatchTween(leftPart, snapInfo, {
+			CFrame = (leftPart.CFrame + forward * 7.5 + outLeft * 4.5) * CFrame.Angles(0, math.rad(28), 0),
+			Transparency = 1,
+		})
+	end
+
+	local rightPart = finishTapeRight
+	if rightPart ~= nil and rightPart.Parent ~= nil then
+		local outRight = rightPart.CFrame.RightVector
+		playMatchTween(rightPart, snapInfo, {
+			CFrame = (rightPart.CFrame + forward * 7.5 + outRight * 4.5) * CFrame.Angles(0, math.rad(-28), 0),
+			Transparency = 1,
+		})
+	end
+end
+
 local function triggerLocalFinishVisualFx(eventType: EventType, lane: number)
 	local guiRefs = refs
 	local finishCfg = AudioVisualConfig.Visuals.FinishLine
@@ -1592,32 +1643,12 @@ local function triggerLocalFinishVisualFx(eventType: EventType, lane: number)
 		end)
 	end
 
+	-- Pastikan pita finis putus bila pelari lokal finis pertama sebelum render step mendeteksinya
+	snapClientFinishTape(eventType, lane)
+
 	local finishCf = TrackSplineUtil.GetFinishLineCFrame(eventType, lane)
-	local forward = finishCf.LookVector
 
-	-- 2. Efek pita finis putus ke depan
-	if not finishTapeSnapped then
-		finishTapeSnapped = true
-		local snapInfo = TweenInfo.new(finishCfg.TapeSnapDurationSec, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
-		local leftPart = finishTapeLeft
-		if leftPart ~= nil and leftPart.Parent ~= nil then
-			local outLeft = -leftPart.CFrame.RightVector
-			playMatchTween(leftPart, snapInfo, {
-				CFrame = (leftPart.CFrame + forward * 7.5 + outLeft * 4.5) * CFrame.Angles(0, math.rad(28), 0),
-				Transparency = 1,
-			})
-		end
-		local rightPart = finishTapeRight
-		if rightPart ~= nil and rightPart.Parent ~= nil then
-			local outRight = rightPart.CFrame.RightVector
-			playMatchTween(rightPart, snapInfo, {
-				CFrame = (rightPart.CFrame + forward * 7.5 + outRight * 4.5) * CFrame.Angles(0, math.rad(-28), 0),
-				Transparency = 1,
-			})
-		end
-	end
-
-	-- 3. Burst partikel singkat ringan (18 partikel sekali tembak, bebas asset ID eksternal)
+	-- 2. Burst partikel personal singkat ringan (18 partikel sekali tembak, bebas asset ID eksternal)
 	local burstAnchor = Instance.new("Part")
 	burstAnchor.Name = "ClientFinishBurstAnchor"
 	burstAnchor.Anchored = true
@@ -1893,6 +1924,7 @@ local function sendJoinQueueRequest(eventType: EventType, instantSolo: boolean)
 			return
 		end
 
+		PostMatchSummaryController:Close()
 		closeRegModal()
 	end)
 end
@@ -1942,6 +1974,7 @@ local function openRegModal(context: InteractionContext)
 	FoodCourtGuiController:Close()
 	InventoryGuiController:Close()
 	TrainingMiniGameController:ClosePrePanel()
+	PostMatchSummaryController:Close()
 
 	pendingRegContext = context
 	refreshRegModal()
@@ -1972,13 +2005,34 @@ local function openRegModal(context: InteractionContext)
 		end
 	end)
 
-	regScope:Connect(UserInputService.InputBegan, function(input: InputObject, gameProcessed: boolean)
-		if gameProcessed then
+	regScope:Connect(UserInputService.InputBegan, function(input: InputObject, _gameProcessed: boolean)
+		if UserInputService:GetFocusedTextBox() ~= nil or not guiRefs.regBackdrop.Visible then
 			return
 		end
-		if input.KeyCode == Enum.KeyCode.Escape then
+		if input.KeyCode == Enum.KeyCode.Escape and not isQueueRequestInFlight then
 			closeRegModal()
 		end
+	end)
+
+	ContextActionService:BindActionAtPriority(
+		INPUT_ACTION_REG_CLOSE,
+		function(_actionName: string, inputState: Enum.UserInputState, _inputObject: InputObject): Enum.ContextActionResult
+			if inputState ~= Enum.UserInputState.Begin or UserInputService:GetFocusedTextBox() ~= nil then
+				return Enum.ContextActionResult.Pass
+			end
+			if not guiRefs.regBackdrop.Visible or isQueueRequestInFlight then
+				return Enum.ContextActionResult.Pass
+			end
+			closeRegModal()
+			return Enum.ContextActionResult.Sink
+		end,
+		false,
+		REG_CLOSE_SHORTCUT_PRIORITY,
+		Enum.KeyCode.Backspace,
+		Enum.KeyCode.ButtonB
+	)
+	regScope:AddCallback(function()
+		ContextActionService:UnbindAction(INPUT_ACTION_REG_CLOSE)
 	end)
 end
 
@@ -2157,9 +2211,9 @@ local function updateRaceHudFrame(dt: number)
 		guiRefs.timerLabel.Text = "00.00s"
 	end
 
-	-- Indikator tikungan 400m
+	-- Indikator tikungan 400m (geometris sesuai lintasan oval jalur aktif)
 	if eventType == "400m" then
-		local onCurve = TrackSplineUtil.IsCurve("400m", localVisual.displayDist)
+		local onCurve = TrackSplineUtil.IsGeometricallyOnCurve("400m", localLane, localVisual.displayDist)
 		if onCurve then
 			guiRefs.sectorLabel.Text = "TIKUNGAN"
 			guiRefs.sectorLabel.TextColor3 = Palette.BgDark
@@ -2439,6 +2493,8 @@ local function stepRunnerInterpolation(dt: number)
 	local smoothAlpha = 1 - math.exp(-18 * clampedDt)
 	local raceDistance = TrackSplineUtil.GetEventDistanceMeters(eventType)
 	local maxVisualDist = raceDistance + 10.0
+	local tapeBreakerLane: number? = nil
+	local tapeBreakerDist = -1
 
 	for lane, visual in pairs(runnersByLane) do
 		if activeMatchPhase == "Prepared" or activeMatchPhase == "Marks" or activeMatchPhase == "Set" then
@@ -2455,6 +2511,17 @@ local function stepRunnerInterpolation(dt: number)
 			else
 				local lerped = MathUtil.lerp(visual.displayDist, predicted, smoothAlpha)
 				visual.displayDist = math.max(visual.displayDist, lerped)
+			end
+		end
+
+		if
+			not finishTapeSnapped
+			and (activeMatchPhase == "Running" or activeMatchPhase == "Finished")
+			and (visual.finished or visual.displayDist >= raceDistance)
+		then
+			if visual.displayDist > tapeBreakerDist then
+				tapeBreakerDist = visual.displayDist
+				tapeBreakerLane = lane
 			end
 		end
 
@@ -2508,6 +2575,10 @@ local function stepRunnerInterpolation(dt: number)
 				end
 			end
 		end
+	end
+
+	if tapeBreakerLane ~= nil then
+		snapClientFinishTape(eventType, tapeBreakerLane)
 	end
 
 	updateRaceHudFrame(dt)
@@ -2750,6 +2821,7 @@ local function mountActiveMatchUi(payload: MatchStateChangedPayload)
 	FoodCourtGuiController:Close()
 	InventoryGuiController:Close()
 	TrainingMiniGameController:ClosePrePanel()
+	PostMatchSummaryController:Close()
 	HudController:SetVisible(false)
 	matchScope:AddCallback(stopAllRunnerTracks)
 	matchScope:AddCallback(function()
@@ -2895,6 +2967,7 @@ local function handleRaceLobbyUpdated(payload: any)
 		return
 	end
 
+	PostMatchSummaryController:Close()
 	closeRegModal()
 	activeLobbyId = typed.lobbyId
 	activeLobbyEvent = typed.eventType
@@ -3044,12 +3117,108 @@ local function updateResponsiveLobbyLayout()
 	end
 end
 
+local function updateResponsiveRaceHudLayout()
+	local guiRefs = refs
+	if guiRefs == nil then
+		return
+	end
+
+	local camera = Workspace.CurrentCamera
+	local layerSize = guiRefs.raceLayer.AbsoluteSize
+	local viewport = if layerSize.X > 0 and layerSize.Y > 0
+		then layerSize
+		elseif camera ~= nil then camera.ViewportSize
+		else Vector2.new(1280, 720)
+
+	if viewport.X < PORTRAIT_WIDTH_THRESHOLD_PX then
+		-- Mode Portrait (< 410px, terverifikasi 360x640 & 375x667): susun vertikal bebas tumpang tindih
+		guiRefs.topTelemetry.AnchorPoint = Vector2.new(0.5, 0)
+		guiRefs.topTelemetry.Position = UDim2.new(0.5, 0, 0, 8)
+		guiRefs.topTelemetry.Size = UDim2.new(0.94, 0, 0, 68)
+		guiRefs.topTelemetryConstraint.MinSize = Vector2.new(280, 64)
+		guiRefs.topTelemetryConstraint.MaxSize = Vector2.new(390, 74)
+
+		guiRefs.calloutLabel.Position = UDim2.new(0.05, 0, 0, 82)
+		guiRefs.calloutLabel.Size = UDim2.new(0.90, 0, 0, 36)
+
+		guiRefs.tieUpBanner.AnchorPoint = Vector2.new(0.5, 0)
+		guiRefs.tieUpBanner.Position = UDim2.new(0.5, 0, 0, 122)
+		guiRefs.tieUpBanner.Size = UDim2.new(0.90, 0, 0, 32)
+		guiRefs.tieUpBannerConstraint.MinSize = Vector2.new(240, 30)
+		guiRefs.tieUpBannerConstraint.MaxSize = Vector2.new(380, 36)
+
+		guiRefs.feedbackPill.AnchorPoint = Vector2.new(0.5, 0)
+		guiRefs.feedbackPill.Position = UDim2.new(0.5, 0, 0, 160)
+		guiRefs.feedbackPill.Size = UDim2.new(0.90, 0, 0, 32)
+		guiRefs.feedbackPillConstraint.MinSize = Vector2.new(240, 30)
+		guiRefs.feedbackPillConstraint.MaxSize = Vector2.new(380, 36)
+
+		guiRefs.controlsPanel.AnchorPoint = Vector2.new(0.5, 1)
+		guiRefs.controlsPanel.Position = UDim2.new(0.5, 0, 1, -10)
+		guiRefs.controlsPanel.Size = UDim2.new(0.94, 0, 0, 132)
+		guiRefs.controlsPanelConstraint.MinSize = Vector2.new(280, 124)
+		guiRefs.controlsPanelConstraint.MaxSize = Vector2.new(390, 144)
+
+		guiRefs.physCard.AnchorPoint = Vector2.new(0.5, 1)
+		guiRefs.physCard.Position = UDim2.new(0.5, 0, 1, -150)
+		guiRefs.physCard.Size = UDim2.new(0.94, 0, 0, 96)
+		guiRefs.physCardConstraint.MinSize = Vector2.new(280, 92)
+		guiRefs.physCardConstraint.MaxSize = Vector2.new(390, 108)
+	else
+		-- Mode Landscape / Layar Lebar (>= 410px)
+		guiRefs.topTelemetry.AnchorPoint = Vector2.new(0.5, 0)
+		guiRefs.topTelemetry.Position = UDim2.new(0.5, 0, 0, 6)
+		guiRefs.topTelemetry.Size = UDim2.fromScale(0.74, 0.14)
+		guiRefs.topTelemetryConstraint.MinSize = Vector2.new(280, 52)
+		guiRefs.topTelemetryConstraint.MaxSize = Vector2.new(680, 82)
+
+		guiRefs.calloutLabel.Position = UDim2.fromScale(0.12, 0.22)
+		guiRefs.calloutLabel.Size = UDim2.fromScale(0.76, 0.10)
+
+		guiRefs.tieUpBanner.AnchorPoint = Vector2.new(0.5, 0.5)
+		guiRefs.tieUpBanner.Position = UDim2.fromScale(0.5, 0.26)
+		guiRefs.tieUpBanner.Size = UDim2.fromScale(0.54, 0.085)
+		guiRefs.tieUpBannerConstraint.MinSize = Vector2.new(220, 30)
+		guiRefs.tieUpBannerConstraint.MaxSize = Vector2.new(460, 44)
+
+		guiRefs.feedbackPill.AnchorPoint = Vector2.new(0.5, 0.5)
+		guiRefs.feedbackPill.Position = UDim2.fromScale(0.5, 0.37)
+		guiRefs.feedbackPill.Size = UDim2.fromScale(0.58, 0.075)
+		guiRefs.feedbackPillConstraint.MinSize = Vector2.new(230, 30)
+		guiRefs.feedbackPillConstraint.MaxSize = Vector2.new(540, 48)
+
+		guiRefs.physCard.AnchorPoint = Vector2.new(0, 1)
+		guiRefs.physCard.Position = UDim2.new(0.02, 0, 1, -8)
+		guiRefs.physCard.Size = UDim2.fromScale(0.44, 0.28)
+		guiRefs.physCardConstraint.MinSize = Vector2.new(175, 96)
+		guiRefs.physCardConstraint.MaxSize = Vector2.new(400, 158)
+
+		guiRefs.controlsPanel.AnchorPoint = Vector2.new(1, 1)
+		guiRefs.controlsPanel.Position = UDim2.new(0.98, 0, 1, -8)
+		guiRefs.controlsPanel.Size = UDim2.fromScale(0.48, 0.35)
+		guiRefs.controlsPanelConstraint.MinSize = Vector2.new(215, 116)
+		guiRefs.controlsPanelConstraint.MaxSize = Vector2.new(470, 194)
+	end
+end
+
+local function updateResponsiveLayouts()
+	updateResponsiveLobbyLayout()
+	updateResponsiveRaceHudLayout()
+end
+
 local function bindViewportLayout()
 	cameraViewportScope:Clean()
-	updateResponsiveLobbyLayout()
+	updateResponsiveLayouts()
 	local camera = Workspace.CurrentCamera
 	if camera ~= nil then
-		cameraViewportScope:Connect(camera:GetPropertyChangedSignal("ViewportSize"), updateResponsiveLobbyLayout)
+		cameraViewportScope:Connect(camera:GetPropertyChangedSignal("ViewportSize"), updateResponsiveLayouts)
+	end
+	local guiRefs = refs
+	if guiRefs ~= nil then
+		cameraViewportScope:Connect(
+			guiRefs.raceLayer:GetPropertyChangedSignal("AbsoluteSize"),
+			updateResponsiveRaceHudLayout
+		)
 	end
 end
 
@@ -3077,6 +3246,11 @@ function RunningMatchController:Init()
 
 	local guiRefs = buildGui()
 	refs = guiRefs
+	if customFinishHandler == nil then
+		customFinishHandler = function(payload: MatchStateChangedPayload)
+			PostMatchSummaryController:Show(payload)
+		end
+	end
 	bindViewportLayout()
 	Workspace:GetPropertyChangedSignal("CurrentCamera"):Connect(bindViewportLayout)
 

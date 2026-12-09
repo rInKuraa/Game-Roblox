@@ -13,6 +13,13 @@ export type PerformanceTierConfig = {
 	multiplier: number,
 }
 
+export type DrillTelemetryBounds = {
+	minInputsForAnyScore: number,
+	maxInputsPerSec: number,
+	maxScorePerHitCap: number,
+	minActiveDurationSec: number,
+}
+
 export type DrillDefinition = {
 	id: string,
 	attributeId: MainAttributeId,
@@ -23,6 +30,7 @@ export type DrillDefinition = {
 	targetDurationSec: number,
 	maxDurationSec: number,
 	enabledInMvp: boolean,
+	telemetryBounds: DrillTelemetryBounds,
 }
 
 local DiminishingMultipliers: { [number]: number } = table.freeze({
@@ -51,6 +59,12 @@ local Drills: { [string]: DrillDefinition } = table.freeze({
 		targetDurationSec = 22,
 		maxDurationSec = 45,
 		enabledInMvp = true,
+		telemetryBounds = table.freeze({
+			minInputsForAnyScore = 1,
+			maxInputsPerSec = 5,
+			maxScorePerHitCap = 300,
+			minActiveDurationSec = 15,
+		}),
 	}),
 	Flying30mGates = table.freeze({
 		id = "Flying30mGates",
@@ -62,6 +76,12 @@ local Drills: { [string]: DrillDefinition } = table.freeze({
 		targetDurationSec = 20,
 		maxDurationSec = 45,
 		enabledInMvp = true,
+		telemetryBounds = table.freeze({
+			minInputsForAnyScore = 1,
+			maxInputsPerSec = 4,
+			maxScorePerHitCap = 290,
+			minActiveDurationSec = 15,
+		}),
 	}),
 	PacedTempoShuttle = table.freeze({
 		id = "PacedTempoShuttle",
@@ -73,6 +93,12 @@ local Drills: { [string]: DrillDefinition } = table.freeze({
 		targetDurationSec = 30,
 		maxDurationSec = 45,
 		enabledInMvp = true,
+		telemetryBounds = table.freeze({
+			minInputsForAnyScore = 1,
+			maxInputsPerSec = 16,
+			maxScorePerHitCap = 250,
+			minActiveDurationSec = 15,
+		}),
 	}),
 	LateralConeWeave = table.freeze({
 		id = "LateralConeWeave",
@@ -84,6 +110,12 @@ local Drills: { [string]: DrillDefinition } = table.freeze({
 		targetDurationSec = 24,
 		maxDurationSec = 45,
 		enabledInMvp = true,
+		telemetryBounds = table.freeze({
+			minInputsForAnyScore = 1,
+			maxInputsPerSec = 8,
+			maxScorePerHitCap = 65,
+			minActiveDurationSec = 15,
+		}),
 	}),
 	DualSyncRings = table.freeze({
 		id = "DualSyncRings",
@@ -95,6 +127,12 @@ local Drills: { [string]: DrillDefinition } = table.freeze({
 		targetDurationSec = 25,
 		maxDurationSec = 45,
 		enabledInMvp = true,
+		telemetryBounds = table.freeze({
+			minInputsForAnyScore = 1,
+			maxInputsPerSec = 10,
+			maxScorePerHitCap = 50,
+			minActiveDurationSec = 15,
+		}),
 	}),
 })
 
@@ -118,6 +156,9 @@ local TrainingConfig = table.freeze({
 	MaxRawScore = 1000,
 	ScoreNormBase = 0.50,
 	ScoreNormScale = 0.50,
+	TelemetryInputMargin = 6,
+	TelemetryHitMissMargin = 2,
+	TelemetryDurationGraceSec = 2.0,
 	DiminishingMultipliers = DiminishingMultipliers,
 	MaxDiminishingStreakIndex = 3,
 	PerformanceTiers = PerformanceTiers,
