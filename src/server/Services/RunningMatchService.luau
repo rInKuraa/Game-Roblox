@@ -117,6 +117,8 @@ type ActiveMatch = {
 	aborted: boolean,
 	cleanedUp: boolean,
 	returnedUserSet: { [number]: boolean },
+	conditionAppliedUserSet: { [number]: boolean },
+	manualInputCountByUserId: { [number]: number },
 	personalByUserId: { [number]: MatchPersonalResult },
 }
 
@@ -138,7 +140,7 @@ local VALID_ACTIVE_MODES: { [string]: boolean } = table.freeze({
 
 local PREPARED_DURATION_SEC = 1.5
 local POST_FINISH_RUNOUT_SEC = 0.85
-local POST_MATCH_RETURN_TIMEOUT_SEC = 25.0
+local POST_MATCH_RETURN_DELAY_SEC = 3.0
 local MAX_HEARTBEAT_DT_SEC = 0.25
 local LOBBY_TICK_INTERVAL_SEC = 1.0
 
@@ -274,17 +276,74 @@ local function updateStadiumLeaderboardUi()
 end
 
 local function recordSessionBest(eventType: EventType, standings: { RaceStandingEntry })
-	local winner = standings[1]
-	if winner == nil or not winner.didFinish or winner.finishTimeSec >= getEventTimeoutSec(eventType) then
+	local timeoutSec = getEventTimeoutSec(eventType)
+	local bestHuman: RaceStandingEntry? = nil
+	for _, entry in ipairs(standings) do
+		if not entry.isBot and entry.didFinish and entry.finishTimeSec < timeoutSec then
+			if bestHuman == nil or entry.finishTimeSec < bestHuman.finishTimeSec then
+				bestHuman = entry
+			end
+		end
+	end
+	if bestHuman == nil then
 		return
 	end
 	local current = sessionBestByEvent[eventType]
-	if current == nil or winner.finishTimeSec < current.timeSec then
+	if current == nil or bestHuman.finishTimeSec < current.timeSec then
 		sessionBestByEvent[eventType] = {
-			timeSec = winner.finishTimeSec,
-			displayName = winner.displayName,
+			timeSec = bestHuman.finishTimeSec,
+			displayName = bestHuman.displayName,
 		}
 		updateStadiumLeaderboardUi()
+	end
+end
+
+local function recordManualInput(match: ActiveMatch, userId: number)
+	match.manualInputCountByUserId[userId] = (match.manualInputCountByUserId[userId] or 0) + 1
+end
+
+local function applyDisconnectConditionPenalty(match: ActiveMatch, player: Player)
+	if match.phase ~= "Running" then
+		return
+	end
+	local userId = player.UserId
+	if match.conditionAppliedUserSet[userId] then
+		return
+	end
+	local lane = match.laneByUserId[userId]
+	if lane == nil then
+		return
+	end
+	local runner = match.runnersByLane[lane]
+	if runner == nil or runner.isBot then
+		return
+	end
+	if PlayerDataService:GetProfile(player) == nil then
+		return
+	end
+
+	match.conditionAppliedUserSet[userId] = true
+	local ok, err = pcall(function()
+		local condOk, _condResult, condErr =
+			ConditionService:ApplyPostMatchEffects(player, match.eventType, runner.didTieUp)
+		if not condOk and condErr ~= nil then
+			warn(
+				string.format(
+					"[RunningMatchService] Gagal applyDisconnectConditionPenalty userId=%d: %s",
+					userId,
+					tostring(condErr)
+				)
+			)
+		end
+	end)
+	if not ok then
+		warn(
+			string.format(
+				"[RunningMatchService] Error applyDisconnectConditionPenalty userId=%d: %s",
+				userId,
+				tostring(err)
+			)
+		)
 	end
 end
 
@@ -441,10 +500,12 @@ local function finalizeMatchResults(
 			local rank = entry.placement
 			local didFinish = runner.finishTimeSec ~= nil
 			local didTieUp = runner.didTieUp
+			local manualInputCount = match.manualInputCountByUserId[userId] or 0
+			local qualifiesForFullRewards = didFinish and manualInputCount >= 1
 
-			-- 1. Hadiah Cash (Participation + Winner Bonus)
+			-- 1. Hadiah Cash (Participation + Winner Bonus) — hanya bila finis & partisipasi aktif (>= 1 input manual)
 			local cashEarned = 0
-			if rewardTable ~= nil then
+			if qualifiesForFullRewards and rewardTable ~= nil then
 				local targetCash = rewardTable.placement[rank] or rewardTable.participation
 				if targetCash > 0 then
 					local reason = string.format("Match_%s_%s", eventType, formatRankOrdinal(rank))
@@ -461,12 +522,14 @@ local function finalizeMatchResults(
 				EnduranceRunning = 0,
 				RunningEfficiency = 0,
 			}
-			local xpOk, appliedGains = AttributeService:ApplyPostMatchRunningXp(player, eventType, rank)
-			if xpOk and appliedGains ~= nil then
-				sportGains = appliedGains
+			if qualifiesForFullRewards then
+				local xpOk, appliedGains = AttributeService:ApplyPostMatchRunningXp(player, eventType, rank)
+				if xpOk and appliedGains ~= nil then
+					sportGains = appliedGains
+				end
 			end
 
-			-- 3. Dampak Kondisi Fisik & Uji Peluang Cedera (SRS FR-COND-03)
+			-- 3. Dampak Kondisi Fisik & Uji Peluang Cedera (SRS FR-COND-03) — tetap berlaku meski DNF / AFK
 			local conditionDelta: MatchConditionDelta = {
 				energy = 0,
 				fatigue = 0,
@@ -477,53 +540,71 @@ local function finalizeMatchResults(
 			local didSustainInjury = false
 			local injuryId: string? = nil
 
-			local condOk, condResult = ConditionService:ApplyPostMatchEffects(player, eventType, didTieUp)
-			if condOk and condResult ~= nil then
-				conditionDelta = {
-					energy = MathUtil.round2(condResult.condition.energy - condResult.conditionBefore.energy),
-					fatigue = MathUtil.round2(condResult.condition.fatigue - condResult.conditionBefore.fatigue),
-					fitness = MathUtil.round2(condResult.condition.fitness - condResult.conditionBefore.fitness),
-					injuryRisk = MathUtil.round2(
-						condResult.condition.injuryRisk - condResult.conditionBefore.injuryRisk
-					),
-				}
-				newConditionTier = condResult.tierAfter
-				didSustainInjury = condResult.didInjure
-				injuryId = condResult.newInjuryId
+			if not match.conditionAppliedUserSet[userId] then
+				match.conditionAppliedUserSet[userId] = true
+				local condOk, condResult = ConditionService:ApplyPostMatchEffects(player, eventType, didTieUp)
+				if condOk and condResult ~= nil then
+					conditionDelta = {
+						energy = MathUtil.round2(condResult.condition.energy - condResult.conditionBefore.energy),
+						fatigue = MathUtil.round2(condResult.condition.fatigue - condResult.conditionBefore.fatigue),
+						fitness = MathUtil.round2(condResult.condition.fitness - condResult.conditionBefore.fitness),
+						injuryRisk = MathUtil.round2(
+							condResult.condition.injuryRisk - condResult.conditionBefore.injuryRisk
+						),
+					}
+					newConditionTier = condResult.tierAfter
+					didSustainInjury = condResult.didInjure
+					injuryId = condResult.newInjuryId
+				end
 			end
 
 			-- 4. Statistik Karier & Personal Best
 			local isNewPersonalBest = false
 			local personalBestSec: number? = nil
 
-			PlayerDataService:ModifyProfile(player, function(profile: PlayerProfile)
-				local stats = profile.statsSummary
-				if eventType == "100m" then
-					stats.racesCompleted100m += 1
-					if rank == 1 and didFinish then
-						stats.wins100m += 1
-					end
-					if didFinish and runner.finishTimeSec ~= nil then
-						if stats.personalBest100mSec == nil or runner.finishTimeSec < stats.personalBest100mSec then
-							stats.personalBest100mSec = runner.finishTimeSec
-							isNewPersonalBest = true
+			if qualifiesForFullRewards then
+				PlayerDataService:ModifyProfile(player, function(profile: PlayerProfile)
+					local stats = profile.statsSummary
+					if eventType == "100m" then
+						stats.racesCompleted100m += 1
+						if rank == 1 then
+							stats.wins100m += 1
 						end
-					end
-					personalBestSec = stats.personalBest100mSec
-				else
-					stats.racesCompleted400m += 1
-					if rank == 1 and didFinish then
-						stats.wins400m += 1
-					end
-					if didFinish and runner.finishTimeSec ~= nil then
-						if stats.personalBest400mSec == nil or runner.finishTimeSec < stats.personalBest400mSec then
-							stats.personalBest400mSec = runner.finishTimeSec
-							isNewPersonalBest = true
+						if runner.finishTimeSec ~= nil then
+							if
+								stats.personalBest100mSec == nil
+								or runner.finishTimeSec < stats.personalBest100mSec
+							then
+								stats.personalBest100mSec = runner.finishTimeSec
+								isNewPersonalBest = true
+							end
 						end
+						personalBestSec = stats.personalBest100mSec
+					else
+						stats.racesCompleted400m += 1
+						if rank == 1 then
+							stats.wins400m += 1
+						end
+						if runner.finishTimeSec ~= nil then
+							if
+								stats.personalBest400mSec == nil
+								or runner.finishTimeSec < stats.personalBest400mSec
+							then
+								stats.personalBest400mSec = runner.finishTimeSec
+								isNewPersonalBest = true
+							end
+						end
+						personalBestSec = stats.personalBest400mSec
 					end
-					personalBestSec = stats.personalBest400mSec
+				end)
+			else
+				local existingProfile = PlayerDataService:GetProfile(player)
+				if existingProfile ~= nil then
+					personalBestSec = if eventType == "100m"
+						then existingProfile.statsSummary.personalBest100mSec
+						else existingProfile.statsSummary.personalBest400mSec
 				end
-			end)
+			end
 
 			local updatedProfile = PlayerDataService:GetProfile(player)
 			local newOverallRating = if updatedProfile ~= nil then updatedProfile.career.overallRating else 10
@@ -592,7 +673,7 @@ local function cleanupAndReturnPlayers(match: ActiveMatch)
 
 	if activeMatch == match then
 		activeMatch = nil
-		task.spawn(tryLaunchReadyLobby)
+		task.defer(tryLaunchReadyLobby)
 	end
 end
 
@@ -642,14 +723,14 @@ local function finishActiveMatch(match: ActiveMatch)
 					reward = rewardSummary,
 					condition = ConditionService:GetConditionSnapshot(player),
 					personal = personal,
-					returnAfterSec = POST_MATCH_RETURN_TIMEOUT_SEC,
+					returnAfterSec = POST_MATCH_RETURN_DELAY_SEC,
 				}
 				stateEvent:FireClient(player, payload)
 			end
 		end
 	end
 
-	task.delay(POST_MATCH_RETURN_TIMEOUT_SEC, function()
+	task.delay(POST_MATCH_RETURN_DELAY_SEC, function()
 		cleanupAndReturnPlayers(match)
 	end)
 end
@@ -836,6 +917,8 @@ local function startMatchFromLobby(lobby: WaitingLobby)
 		aborted = false,
 		cleanedUp = false,
 		returnedUserSet = {},
+		conditionAppliedUserSet = {},
+		manualInputCountByUserId = {},
 		personalByUserId = {},
 	}
 
@@ -867,6 +950,7 @@ local function startMatchFromLobby(lobby: WaitingLobby)
 
 		table.insert(match.humanUserIds, userId)
 		match.connectedHumanSet[userId] = true
+		match.manualInputCountByUserId[userId] = 0
 		match.laneByUserId[userId] = lane
 		match.runnersByLane[lane] = runnerState
 		match.profilesByLane[lane] = physicsProfile
@@ -1066,6 +1150,9 @@ local function handleRaceStartReaction(player: Player, payload: any)
 		return
 	end
 
+	if not match.connectedHumanSet[player.UserId] then
+		return
+	end
 	local lane = match.laneByUserId[player.UserId]
 	if lane == nil then
 		return
@@ -1079,6 +1166,7 @@ local function handleRaceStartReaction(player: Player, payload: any)
 	if match.phase == "Set" then
 		local outcome = RunnerPhysicsSimulator.ApplyStartReaction(runner, profile, -1, true)
 		if outcome == "FalseStart" then
+			recordManualInput(match, player.UserId)
 			emitFeedback(player, "FalseStart", "EARLY")
 		end
 	elseif match.phase == "Running" and match.gunFiredClock ~= nil then
@@ -1089,6 +1177,7 @@ local function handleRaceStartReaction(player: Player, payload: any)
 		local reactionTime = rawDelta - pingComp
 		local outcome = RunnerPhysicsSimulator.ApplyStartReaction(runner, profile, reactionTime, false)
 		if outcome ~= "Ignored" then
+			recordManualInput(match, player.UserId)
 			local displayMs = string.format("%.3f", math.max(0, reactionTime))
 			emitFeedback(player, outcome, displayMs)
 		end
@@ -1106,6 +1195,9 @@ local function handleSetRunMode(player: Player, payload: any)
 	if type(payload) ~= "table" or type(payload.mode) ~= "string" or VALID_ACTIVE_MODES[payload.mode] ~= true then
 		return
 	end
+	if not match.connectedHumanSet[player.UserId] then
+		return
+	end
 
 	local lane = match.laneByUserId[player.UserId]
 	if lane == nil then
@@ -1121,7 +1213,10 @@ local function handleSetRunMode(player: Player, payload: any)
 		then math.max(match.elapsedRaceSec, os.clock() - match.gunFiredClock)
 		else match.elapsedRaceSec
 
-	local _ok, tag = RunnerPhysicsSimulator.SetRunMode(runner, profile, payload.mode :: ActiveRunMode, exactElapsed)
+	local setOk, tag = RunnerPhysicsSimulator.SetRunMode(runner, profile, payload.mode :: ActiveRunMode, exactElapsed)
+	if setOk or tag == "TiedUpRejected" then
+		recordManualInput(match, player.UserId)
+	end
 	if tag == "SlingshotSurge" or tag == "OverStride" or tag == "HighSprintDrop" or tag == "TiedUpRejected" then
 		emitFeedback(player, tag, "")
 	end
@@ -1133,6 +1228,9 @@ local function handleTriggerChestLean(player: Player, _payload: any)
 	end
 	local match = activeMatch
 	if match == nil or match.aborted or match.phase ~= "Running" then
+		return
+	end
+	if not match.connectedHumanSet[player.UserId] then
 		return
 	end
 
@@ -1149,6 +1247,9 @@ local function handleTriggerChestLean(player: Player, _payload: any)
 	local simElapsed = match.elapsedRaceSec + math.clamp(match.accumulatorSec, 0, RunningMatchConfig.TickDt)
 
 	local outcome, reachBonus = RunnerPhysicsSimulator.ApplyChestLean(runner, profile, match.eventType, simElapsed)
+	if outcome ~= "Ignored" then
+		recordManualInput(match, player.UserId)
+	end
 	if outcome == "IdealLean" then
 		emitFeedback(player, "IdealLean", string.format("%.2f", reachBonus))
 	elseif outcome == "Stumble" then
@@ -1186,6 +1287,14 @@ local function handleRequestReturnFromMatch(player: Player)
 	end
 end
 
+local function handleProfileReleasing(player: Player, _profile: PlayerProfile)
+	local match = activeMatch
+	if match == nil then
+		return
+	end
+	applyDisconnectConditionPenalty(match, player)
+end
+
 local function handlePlayerRemoving(player: Player)
 	local userId = player.UserId
 	feedbackSeqByUser[userId] = nil
@@ -1194,6 +1303,7 @@ local function handlePlayerRemoving(player: Player)
 
 	local match = activeMatch
 	if match ~= nil and match.connectedHumanSet[userId] then
+		applyDisconnectConditionPenalty(match, player)
 		match.connectedHumanSet[userId] = false
 		if not hasAnyConnectedHuman(match) then
 			if match.phase ~= "Finished" then
@@ -1386,6 +1496,8 @@ function RunningMatchService:Init()
 		return
 	end
 	isInitialized = true
+
+	PlayerDataService:OnProfileReleasing(handleProfileReleasing)
 
 	WorldTeleportAdapter:SetRaceRespawnResolver(function(player: Player)
 		if PlayerStateService:GetState(player) ~= "InRunningMatch" then

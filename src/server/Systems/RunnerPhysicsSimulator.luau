@@ -91,6 +91,17 @@ local function decayTimer(value: number, dt: number): number
 	return remaining
 end
 
+local function getSlingshotCooldownTimer(runner: RunnerRuntimeState): number
+	local internal = runner :: any
+	local value = internal.slingshotCooldownTimer
+	return if type(value) == "number" then value else 0
+end
+
+local function setSlingshotCooldownTimer(runner: RunnerRuntimeState, value: number)
+	local internal = runner :: any
+	internal.slingshotCooldownTimer = value
+end
+
 local function computeCurvePenalty(
 	onCurve: boolean,
 	basePenalty: number,
@@ -186,7 +197,7 @@ function RunnerPhysicsSimulator.CreateRunnerState(
 	archetype: BotArchetype?,
 	profile: RunnerPhysicsProfile
 ): RunnerRuntimeState
-	return {
+	local state: RunnerRuntimeState = {
 		lane = TrackSplineUtil.ClampLane(lane),
 		isBot = isBot,
 		userId = userId,
@@ -209,6 +220,8 @@ function RunnerPhysicsSimulator.CreateRunnerState(
 		hasLeaned = false,
 		finishTimeSec = nil,
 	}
+	setSlingshotCooldownTimer(state, 0)
+	return state
 end
 
 -- Memproses reaksi tombol start terhadap pistol (SRS FR-RACE-04).
@@ -288,8 +301,14 @@ function RunnerPhysicsSimulator.SetRunMode(
 
 	if targetMode == "Sprint" then
 		runner.wasFromHighSprint = false
-		if prevMode == "Run" and runner.strideMomentum >= CouplingCfg.slingshotMomentumThreshold then
+		if
+			prevMode == "Run"
+			and runner.strideMomentum >= CouplingCfg.slingshotMomentumThreshold
+			and getSlingshotCooldownTimer(runner) <= 0
+		then
 			runner.slingshotTimer = CouplingCfg.slingshotDurationSec
+			runner.strideMomentum = math.max(0, runner.strideMomentum - CouplingCfg.slingshotMomentumCost)
+			setSlingshotCooldownTimer(runner, CouplingCfg.slingshotCooldownSec)
 			runner.overStrideTimer = 0
 			transitionTag = "SlingshotSurge"
 		elseif runner.strideMomentum < CouplingCfg.overStrideMomentumBelow then
@@ -299,7 +318,7 @@ function RunnerPhysicsSimulator.SetRunMode(
 		end
 	elseif targetMode == "Slow" then
 		local highSprintThreshold = SlowCfg.highSprintDropThresholdRatio * profile.effectiveMaxSpeed
-		if prevMode == "Sprint" and runner.currentSpeed > highSprintThreshold then
+		if runner.currentSpeed > highSprintThreshold then
 			runner.wasFromHighSprint = true
 			transitionTag = "HighSprintDrop"
 		else
@@ -415,7 +434,7 @@ function RunnerPhysicsSimulator.StepRunner(
 		runner.currentMode = "Run"
 	end
 
-	local onCurve = TrackSplineUtil.IsCurve(eventType, runner.distanceMeters)
+	local onCurve = TrackSplineUtil.IsGeometricallyOnCurve(eventType, runner.lane, runner.distanceMeters)
 	result.isCurve = onCurve
 
 	local hasSlingshot = runner.slingshotTimer > 0
@@ -563,6 +582,10 @@ function RunnerPhysicsSimulator.StepRunner(
 	-- Kurangi sisa durasi efek aktif pada akhir tick
 	if runner.slingshotTimer > 0 then
 		runner.slingshotTimer = decayTimer(runner.slingshotTimer, dt)
+	end
+	local slingshotCooldown = getSlingshotCooldownTimer(runner)
+	if slingshotCooldown > 0 then
+		setSlingshotCooldownTimer(runner, decayTimer(slingshotCooldown, dt))
 	end
 	if runner.overStrideTimer > 0 then
 		runner.overStrideTimer = decayTimer(runner.overStrideTimer, dt)

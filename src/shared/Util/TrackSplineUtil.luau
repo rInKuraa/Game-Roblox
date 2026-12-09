@@ -3,11 +3,13 @@
 -- Pemetaan geometri lintasan stadion 100m (lurus) & 400m (oval 8 jalur staggered start).
 -- Konsisten 100% dengan ATDCZoneConfig.StadiumTrack & ATDCWorldBuilder.buildTrack (1m = 3.5 studs).
 -- Arah lari standar atletik: berlawanan arah jarum jam (counter-clockwise, infield selalu di kiri pelari):
---   * Home Straight (Utara, Z = center.Z - R): X = +halfStraight -> -halfStraight (menghadap -X)
+--   * Home Straight (Utara, Z = center.Z - R): X = +halfStraight -> -halfStraight (s ∈ [0, 100], menghadap -X)
 --   * Tikungan Barat (pusat X = -halfStraight): -pi/2 -> -3*pi/2 (panjang busur = pi * R_lane)
 --   * Back Straight (Selatan, Z = center.Z + R): X = -halfStraight -> +halfStraight (menghadap +X)
 --   * Tikungan Timur (pusat X = +halfStraight): +pi/2 -> -pi/2 (panjang busur = pi * R_lane)
--- Finis 100m di X = -halfStraight (StartFinishLine_-1); finis 400m serentak semua 8 jalur di X = +halfStraight (StartFinishLine_1).
+-- Lomba 100m: start di s = 0 (X = +halfStraight, StartFinishLine_1) dan finis lurus di s = 100 (X = -halfStraight, StartFinishLine_-1).
+-- Lomba 400m: Jalur 1 start di s = 100 (X = -halfStraight) dan Jalur 2..8 staggered maju sepanjang Tikungan Barat;
+-- pada distanceMeters ∈ [300, 400], seluruh 8 jalur berlari lurus di Home Straight (s ∈ [0, 100]) menuju finis bersama di X = -halfStraight (StartFinishLine_-1).
 
 local ATDCZoneConfig = require(script.Parent.Parent.Config.ATDCZoneConfig)
 local RunningMatchConfig = require(script.Parent.Parent.Config.RunningMatchConfig)
@@ -50,7 +52,7 @@ local function getEventDistanceMeters(eventType: EventType): number
 end
 
 -- Offset stagger jalur pada lintasan oval 400m agar jarak tempuh garis tengah setiap jalur tepat 400m
--- dan seluruh 8 jalur finis tepat pada garis lurus StartFinishLine_1 (X = +halfStraight).
+-- dan seluruh 8 jalur finis serentak pada garis lurus StartFinishLine_-1 (X = -halfStraight).
 local function getStaggerOffsetMeters(eventType: EventType, lane: number): number
 	if eventType ~= "400m" then
 		return 0
@@ -74,10 +76,13 @@ local function isCurve(eventType: EventType, distanceMeters: number): boolean
 end
 
 -- Konversi jarak tempuh (distanceMeters) ke koordinat busur s [0, perimeter) sepanjang jalur oval.
+-- Untuk 400m, offset dasar dimulai pada s = straightM (ujung barat Home Straight) + stagger di Tikungan Barat
+-- sehingga 100m terakhir [300, 400] berada di Home Straight s ∈ [0, 100] bagi seluruh 8 jalur.
 local function toOvalArcMeters(eventType: EventType, lane: number, distanceMeters: number): (number, number)
 	local perimeter = getOvalPerimeterMeters(lane)
 	local stagger = getStaggerOffsetMeters(eventType, lane)
-	local s = (stagger + distanceMeters) % perimeter
+	local startArcOffset = if eventType == "400m" then StadiumTrack.StraightLengthMeters else 0
+	local s = (startArcOffset + stagger + distanceMeters) % perimeter
 	if s < 0 then
 		s += perimeter
 	end
@@ -88,7 +93,11 @@ local function toOvalArcMeters(eventType: EventType, lane: number, distanceMeter
 end
 
 local function isGeometricallyOnCurve(eventType: EventType, lane: number, distanceMeters: number): boolean
-	if eventType == "100m" and distanceMeters >= 0 and distanceMeters <= StadiumTrack.StraightLengthMeters then
+	if eventType == "100m" then
+		return false
+	end
+	local raceDistance = getEventDistanceMeters(eventType)
+	if distanceMeters >= raceDistance then
 		return false
 	end
 	local validLane = clampLane(lane)
@@ -112,6 +121,15 @@ local function sampleOvalPointAndTangent(eventType: EventType, lane: number, dis
 	local radiusStuds = radiusM * studsPerMeter
 	local curveArcM = math.pi * radiusM
 	local surfaceY = Elevation.TrackDeckTopY
+
+	-- Guard titik batas modulo & ekstensi lurus ujung barat Home Straight (menghadap -X) saat >= garis finis.
+	local raceDistance = getEventDistanceMeters(eventType)
+	if distanceMeters >= raceDistance then
+		local overrunMeters = distanceMeters - raceDistance
+		local posX = center.X - halfStraightStuds - overrunMeters * studsPerMeter
+		local posZ = center.Z - radiusStuds
+		return Vector3.new(posX, surfaceY, posZ), Vector3.new(-1, 0, 0)
+	end
 
 	local s = toOvalArcMeters(eventType, validLane, distanceMeters)
 

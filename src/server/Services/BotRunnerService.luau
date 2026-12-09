@@ -89,6 +89,20 @@ local ARCHETYPE_ORDER: { BotArchetype } = table.freeze({
 	"KickFinisher",
 })
 
+local MAIN_ATTRIBUTE_KEYS: { string } = table.freeze({
+	"Strength",
+	"Speed",
+	"Stamina",
+	"Agility",
+	"Coordination",
+})
+
+local RUNNING_ATTRIBUTE_KEYS: { string } = table.freeze({
+	"SprintTechnique",
+	"EnduranceRunning",
+	"RunningEfficiency",
+})
+
 local ATHLETE_NAME_POOL: { string } = table.freeze({
 	"Rizky Pratama",
 	"Dimas Saputra",
@@ -177,6 +191,89 @@ local function computeAverageTotals(humanProfiles: { PlayerProfile }): (number, 
 	end
 
 	return sumMain / count, sumSport / count
+end
+
+-- Redistribusi anggaran stat secara proporsional & deterministik pada rentang [minValue, maxValue]
+-- agar sisa anggaran yang terpotong cap/floor tetap terdistribusi ke stat lain hingga anggaran habis atau seluruh stat mentok.
+local function allocateWeightedBudget(
+	totalBudget: number,
+	keys: { string },
+	weights: { [string]: number },
+	minValue: number,
+	maxValue: number
+): { [string]: number }
+	local count = #keys
+	local result: { [string]: number } = {}
+	if count == 0 then
+		return result
+	end
+
+	local remainingBudget = math.clamp(totalBudget, count * minValue, count * maxValue)
+	local locked: { [string]: boolean } = {}
+	local unlockedCount = count
+
+	while unlockedCount > 0 do
+		local unlockedWeightSum = 0
+		for _, key in ipairs(keys) do
+			if not locked[key] then
+				unlockedWeightSum += math.max(0, weights[key] or 0)
+			end
+		end
+
+		local overflowSum = 0
+		local underflowSum = 0
+		for _, key in ipairs(keys) do
+			if not locked[key] then
+				local share = if unlockedWeightSum > 0
+					then (math.max(0, weights[key] or 0) / unlockedWeightSum)
+					else (1 / unlockedCount)
+				local rawValue = remainingBudget * share
+				result[key] = rawValue
+				if rawValue > maxValue then
+					overflowSum += rawValue - maxValue
+				elseif rawValue < minValue then
+					underflowSum += minValue - rawValue
+				end
+			end
+		end
+
+		if overflowSum <= 1e-9 and underflowSum <= 1e-9 then
+			break
+		end
+
+		local lockedAny = false
+		if overflowSum >= underflowSum then
+			for _, key in ipairs(keys) do
+				if not locked[key] and result[key] > maxValue then
+					result[key] = maxValue
+					locked[key] = true
+					remainingBudget -= maxValue
+					unlockedCount -= 1
+					lockedAny = true
+				end
+			end
+		else
+			for _, key in ipairs(keys) do
+				if not locked[key] and result[key] < minValue then
+					result[key] = minValue
+					locked[key] = true
+					remainingBudget -= minValue
+					unlockedCount -= 1
+					lockedAny = true
+				end
+			end
+		end
+
+		if not lockedAny then
+			break
+		end
+	end
+
+	for _, key in ipairs(keys) do
+		result[key] = math.clamp(MathUtil.round2(result[key] or minValue), minValue, maxValue)
+	end
+
+	return result
 end
 
 local function buildShuffledNames(): { string }
@@ -429,30 +526,32 @@ function BotRunnerService:GenerateMirroredBots(
 		local mainBudget = avgMainTotal * scale
 		local sportBudget = avgSportTotal * scale
 
+		local allocatedMain = allocateWeightedBudget(mainBudget, MAIN_ATTRIBUTE_KEYS, {
+			Strength = archetypeCfg.mainWeights.Strength,
+			Speed = archetypeCfg.mainWeights.Speed,
+			Stamina = archetypeCfg.mainWeights.Stamina,
+			Agility = archetypeCfg.mainWeights.Agility,
+			Coordination = archetypeCfg.mainWeights.Coordination,
+		}, 1, 100)
+
 		local mainAttributes: MainAttributes = {
-			Strength = math.clamp(MathUtil.round2(mainBudget * archetypeCfg.mainWeights.Strength), 1, 100),
-			Speed = math.clamp(MathUtil.round2(mainBudget * archetypeCfg.mainWeights.Speed), 1, 100),
-			Stamina = math.clamp(MathUtil.round2(mainBudget * archetypeCfg.mainWeights.Stamina), 1, 100),
-			Agility = math.clamp(MathUtil.round2(mainBudget * archetypeCfg.mainWeights.Agility), 1, 100),
-			Coordination = math.clamp(MathUtil.round2(mainBudget * archetypeCfg.mainWeights.Coordination), 1, 100),
+			Strength = allocatedMain.Strength,
+			Speed = allocatedMain.Speed,
+			Stamina = allocatedMain.Stamina,
+			Agility = allocatedMain.Agility,
+			Coordination = allocatedMain.Coordination,
 		}
 
+		local allocatedSport = allocateWeightedBudget(sportBudget, RUNNING_ATTRIBUTE_KEYS, {
+			SprintTechnique = archetypeCfg.sportWeights.SprintTechnique,
+			EnduranceRunning = archetypeCfg.sportWeights.EnduranceRunning,
+			RunningEfficiency = archetypeCfg.sportWeights.RunningEfficiency,
+		}, 1, 100)
+
 		local runningAttributes: RunningSportAttributes = {
-			SprintTechnique = math.clamp(
-				MathUtil.round2(sportBudget * archetypeCfg.sportWeights.SprintTechnique),
-				1,
-				100
-			),
-			EnduranceRunning = math.clamp(
-				MathUtil.round2(sportBudget * archetypeCfg.sportWeights.EnduranceRunning),
-				1,
-				100
-			),
-			RunningEfficiency = math.clamp(
-				MathUtil.round2(sportBudget * archetypeCfg.sportWeights.RunningEfficiency),
-				1,
-				100
-			),
+			SprintTechnique = allocatedSport.SprintTechnique,
+			EnduranceRunning = allocatedSport.EnduranceRunning,
+			RunningEfficiency = allocatedSport.RunningEfficiency,
 		}
 
 		local physicsProfile =
@@ -593,6 +692,7 @@ function BotRunnerService:StepBotDecisions(
 	local raceDistance = TrackSplineUtil.GetEventDistanceMeters(eventType)
 	local driveEndMeters = ModeParams.Slow.drivePhaseEndMeters
 	local tieUpReleaseLactic = ModeParams.Coupling.tieUpReleaseLacticBelow
+	local overStrideMinMomentum = ModeParams.Coupling.overStrideMomentumBelow
 
 	for lane, agent in pairs(state.agentsByLane) do
 		local runner = runnersByLane[lane]
@@ -609,7 +709,7 @@ function BotRunnerService:StepBotDecisions(
 
 		local dist = runner.distanceMeters
 		local remaining = raceDistance - dist
-		local isCurve = TrackSplineUtil.IsCurve(eventType, dist)
+		local isCurve = TrackSplineUtil.IsGeometricallyOnCurve(eventType, lane, dist)
 		local archetypeCfg = BotConfig.Archetypes[agent.archetype]
 
 		local desired: ActiveRunMode
@@ -630,8 +730,12 @@ function BotRunnerService:StepBotDecisions(
 				and remaining >= BotConfig.CurveFinalKickRemainingMeters
 			local hasMomentumOrHoldingSprint = runner.currentMode == "Sprint"
 				or runner.strideMomentum >= archetypeCfg.momentumSprintThreshold
+			local canSprintInFinalKick = runner.currentMode == "Sprint"
+				or runner.strideMomentum >= overStrideMinMomentum
 			local shouldSprint = not shouldBackoffLactic
-				and (inFinalKick or (not blockedByCurve and hasMomentumOrHoldingSprint))
+				and if inFinalKick
+					then canSprintInFinalKick
+					else (not blockedByCurve and hasMomentumOrHoldingSprint)
 			desired = if shouldSprint then "Sprint" else "Run"
 		end
 

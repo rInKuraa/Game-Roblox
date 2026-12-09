@@ -1032,10 +1032,11 @@ local function buildTrack(parent: Folder)
 	for lane = 2, laneCount do
 		local staggerSurface = TrackSplineUtil.GetTrackSurfaceCFrame("400m", lane, 0)
 		local markCFrame = CFrame.new(staggerSurface.Position.X, markingCenterY + 0.003, staggerSurface.Position.Z)
+			* staggerSurface.Rotation
 		makePart(
 			trackFolder,
 			"StaggerStart400m_Lane" .. lane,
-			Vector3.new(0.85, 0.06, laneWidth * 0.86),
+			Vector3.new(laneWidth * 0.86, 0.06, 0.85),
 			markCFrame,
 			Color3.fromRGB(250, 204, 21),
 			nil
@@ -1050,13 +1051,13 @@ local function buildTrack(parent: Folder)
 			{
 				name = "Start400Finish",
 				x = center.X + halfStraight,
-				text = "START 100m  /  400m FINISH",
+				text = "100m START",
 				color = Palette.Cyan,
 			},
 			{
 				name = "Finish100m",
 				x = center.X - halfStraight,
-				text = "100m FINISH",
+				text = "100m & 400m FINISH  ·  400m START",
 				color = Palette.Green,
 			},
 		}
