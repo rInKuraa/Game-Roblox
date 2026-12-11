@@ -128,21 +128,23 @@ local SpawnPoints: SpawnPointsConfig = table.freeze({
 	InitialSpawnToleranceStuds = 18,
 })
 
+local DefaultAnchorMaxDistanceStuds = 14
+
 -- Jarak validasi server maksimum per anchor (SRS FR-COND-05, FR-TRN-01, FR-INV-01).
 local AnchorDefaults: { [string]: number } = table.freeze({
-	DormRest = 14,
-	GymRecovery = 14,
-	MedicalPaid = 14,
-	MedicalFree = 14,
-	Training_Strength = 14,
-	Training_Speed = 14,
-	Training_Stamina = 14,
-	Training_Agility = 14,
-	Training_Coordination = 14,
-	FoodCourtCounter = 14,
-	StadiumRegister100m = 14,
-	StadiumRegister400m = 14,
-	PortalHub = 14,
+	DormRest = DefaultAnchorMaxDistanceStuds,
+	GymRecovery = DefaultAnchorMaxDistanceStuds,
+	MedicalPaid = DefaultAnchorMaxDistanceStuds,
+	MedicalFree = DefaultAnchorMaxDistanceStuds,
+	Training_Strength = DefaultAnchorMaxDistanceStuds,
+	Training_Speed = DefaultAnchorMaxDistanceStuds,
+	Training_Stamina = DefaultAnchorMaxDistanceStuds,
+	Training_Agility = DefaultAnchorMaxDistanceStuds,
+	Training_Coordination = DefaultAnchorMaxDistanceStuds,
+	FoodCourtCounter = DefaultAnchorMaxDistanceStuds,
+	StadiumRegister100m = DefaultAnchorMaxDistanceStuds,
+	StadiumRegister400m = DefaultAnchorMaxDistanceStuds,
+	PortalHub = DefaultAnchorMaxDistanceStuds,
 })
 
 -- Jarak aktivasi ProximityPrompt harus selalu lebih kecil dari jarak validasi server.
@@ -150,7 +152,6 @@ local PromptActivationDistances: { [string]: number } = table.freeze({
 	DormRest = 10,
 })
 local DefaultPromptActivationDistance = 11
-local DefaultAnchorMaxDistanceStuds = 14
 
 local function getAnchorMaxDistance(anchorId: string): number
 	return AnchorDefaults[anchorId] or DefaultAnchorMaxDistanceStuds

@@ -483,9 +483,30 @@ function TrainingService:SubmitResult(
 		* TrainingConfig.DefaultFacilityMod
 	local computedGain = MathUtil.round2(math.max(0, rawStatGain))
 
-	-- 1. Naikkan atribut utama via AttributeService (clamp [1, 100], hitung ulang OverallRating & CareerStage)
-	local attrOk, appliedGain, newAttrValue, attrReason =
-		AttributeService:AddMainAttribute(player, attributeId, computedGain)
+	local attrOk = false
+	local appliedGain: number? = nil
+	local newAttrValue: number? = nil
+	local attrReason: string? = nil
+
+	PlayerDataService:RunBatch(player, function()
+		-- 1. Naikkan atribut utama via AttributeService (clamp [1, 100], hitung ulang OverallRating & CareerStage)
+		attrOk, appliedGain, newAttrValue, attrReason =
+			AttributeService:AddMainAttribute(player, attributeId, computedGain)
+		if not attrOk or newAttrValue == nil then
+			return
+		end
+
+		-- 2. Terapkan biaya kondisi via ConditionService (Energy -= 12, Fatigue += 10, Fitness += 0.5)
+		ConditionService:ApplyTrainingCost(player)
+
+		-- 3. Tambah streak harian atribut & total sesi latihan (sekaligus push ProfileUpdated terbaru)
+		PlayerDataService:ModifyProfile(player, function(targetProfile: PlayerProfile)
+			local currentStreak = targetProfile.trainingTracker.dailyStreakByAttr[attributeId] or 0
+			targetProfile.trainingTracker.dailyStreakByAttr[attributeId] = currentStreak + 1
+			targetProfile.statsSummary.totalTrainingSessions += 1
+		end)
+	end)
+
 	if not attrOk or newAttrValue == nil then
 		if PlayerStateService:GetState(player) == "InTrainingMiniGame" then
 			PlayerStateService:ResetToATDC(player, "TrainingAttrFailed")
@@ -498,16 +519,6 @@ function TrainingService:SubmitResult(
 			newValue = nil,
 		}
 	end
-
-	-- 2. Terapkan biaya kondisi via ConditionService (Energy -= 12, Fatigue += 10, Fitness += 0.5)
-	ConditionService:ApplyTrainingCost(player)
-
-	-- 3. Tambah streak harian atribut & total sesi latihan (sekaligus push ProfileUpdated terbaru)
-	PlayerDataService:ModifyProfile(player, function(targetProfile: PlayerProfile)
-		local currentStreak = targetProfile.trainingTracker.dailyStreakByAttr[attributeId] or 0
-		targetProfile.trainingTracker.dailyStreakByAttr[attributeId] = currentStreak + 1
-		targetProfile.statsSummary.totalTrainingSessions += 1
-	end)
 
 	-- 4. Kembalikan state pemain ke EverydayATDC
 	PlayerStateService:ResetToATDC(player, "TrainingCompleted_" .. attributeId)

@@ -1,8 +1,7 @@
 --!strict
 
--- Validasi jarak zona ATDC di server (SRS FR-COND-05, FR-TRN-01, FR-INV-01) + rate-limiter interaksi per pemain.
+-- Validasi jarak zona ATDC di server (SRS FR-COND-05, FR-TRN-01, FR-INV-01).
 
-local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
 local Shared = ReplicatedStorage.Shared
@@ -22,10 +21,8 @@ type AnchorEntry = {
 }
 
 local anchorsById: { [string]: { AnchorEntry } } = {}
-local anchorsByZone: { [string]: { AnchorEntry } } = {}
 local dormSpawnPart: BasePart? = nil
 local stadiumReturnPart: BasePart? = nil
-local cooldownsByUser: { [number]: { [string]: number } } = {}
 local isInitialized = false
 
 local function isValidZoneId(value: string): boolean
@@ -52,18 +49,10 @@ function ZoneValidationSystem.RegisterAnchor(
 		anchorsById[anchorId] = byId
 	end
 	table.insert(byId, entry)
-
-	local byZone = anchorsByZone[zoneId]
-	if byZone == nil then
-		byZone = {}
-		anchorsByZone[zoneId] = byZone
-	end
-	table.insert(byZone, entry)
 end
 
 function ZoneValidationSystem.ScanWorld(worldRoot: Instance)
 	table.clear(anchorsById)
-	table.clear(anchorsByZone)
 	dormSpawnPart = nil
 	stadiumReturnPart = nil
 
@@ -150,14 +139,6 @@ function ZoneValidationSystem.ValidateAnchorDistance(
 	return validateAgainstEntries(player, anchorsById[anchorId], maxDistanceOverrideStuds)
 end
 
-function ZoneValidationSystem.ValidateZoneDistance(
-	player: Player,
-	zoneId: ZoneId,
-	maxDistanceOverrideStuds: number?
-): (boolean, string?, number?)
-	return validateAgainstEntries(player, anchorsByZone[zoneId], maxDistanceOverrideStuds)
-end
-
 function ZoneValidationSystem.ValidateTrainingStation(
 	player: Player,
 	attributeId: MainAttributeId
@@ -196,26 +177,7 @@ function ZoneValidationSystem.GetStadiumReturnCFrame(): CFrame
 	return ATDCZoneConfig.SpawnPoints.StadiumReturnCFrame
 end
 
--- Mengembalikan true bila aksi boleh diproses; false bila masih dalam cooldown.
-function ZoneValidationSystem.CheckInteractionCooldown(player: Player, actionKey: string, cooldownSec: number): boolean
-	local userId = player.UserId
-	local buckets = cooldownsByUser[userId]
-	if buckets == nil then
-		buckets = {}
-		cooldownsByUser[userId] = buckets
-	end
-
-	local now = os.clock()
-	local lastTime = buckets[actionKey]
-	if lastTime ~= nil and (now - lastTime) < cooldownSec then
-		return false
-	end
-	buckets[actionKey] = now
-	return true
-end
-
-function ZoneValidationSystem.ClearPlayer(userId: number)
-	cooldownsByUser[userId] = nil
+function ZoneValidationSystem.ClearPlayer(_userId: number)
 end
 
 function ZoneValidationSystem.Init()
@@ -223,10 +185,6 @@ function ZoneValidationSystem.Init()
 		return
 	end
 	isInitialized = true
-
-	Players.PlayerRemoving:Connect(function(player: Player)
-		ZoneValidationSystem.ClearPlayer(player.UserId)
-	end)
 end
 
 return table.freeze(ZoneValidationSystem)

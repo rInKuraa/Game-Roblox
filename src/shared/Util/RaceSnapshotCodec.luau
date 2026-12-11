@@ -46,9 +46,9 @@ local function encode(runners: { RunnerSnapshot }): buffer
 		local modeCode = MODE_TO_CODE[snap.mode] or 0
 		local flags = (if snap.tiedUp then 1 else 0) + (if snap.finished then 2 else 0)
 
-		local staminaU16 = roundClamped(snap.stamina * 10, MAX_U16)
-		local momentumU16 = roundClamped(snap.momentum * 10, MAX_U16)
-		local lacticU16 = roundClamped(snap.lactic * 10, MAX_U16)
+		local staminaU16 = roundClamped(snap.stamina * 100, MAX_U16)
+		local momentumU16 = roundClamped(snap.momentum * 100, MAX_U16)
+		local lacticU16 = roundClamped(snap.lactic * 100, MAX_U16)
 		local distU32 = roundClamped(math.max(0, snap.dist) * 100, MAX_U32)
 		local speedU16 = roundClamped(math.max(0, snap.speed) * 100, MAX_U16)
 		local finishMsU32 = if snap.finishTimeSec ~= nil
@@ -87,9 +87,9 @@ local function decode(buf: buffer): { RunnerSnapshot }
 		local lane = buffer.readu8(buf, offset + 0)
 		local modeCode = buffer.readu8(buf, offset + 1)
 		local flags = buffer.readu8(buf, offset + 2)
-		local stamina = buffer.readu16(buf, offset + 3) / 10
-		local momentum = buffer.readu16(buf, offset + 5) / 10
-		local lactic = buffer.readu16(buf, offset + 7) / 10
+		local stamina = buffer.readu16(buf, offset + 3) / 100
+		local momentum = buffer.readu16(buf, offset + 5) / 100
+		local lactic = buffer.readu16(buf, offset + 7) / 100
 		local dist = buffer.readu32(buf, offset + 9) / 100
 		local speed = buffer.readu16(buf, offset + 13) / 100
 		local finishMs = buffer.readu32(buf, offset + 15)

@@ -250,22 +250,6 @@ function WorldTeleportAdapter:SetRaceCharacterCFrame(
 	return true
 end
 
-function WorldTeleportAdapter:UnlockCharacterAfterRace(player: Player): boolean
-	local userId = player.UserId
-	lockedUsers[userId] = nil
-	activeRaceContextByUser[userId] = nil
-	local saved = savedMovementByUser[userId]
-	savedMovementByUser[userId] = nil
-
-	local character = player.Character
-	if character == nil then
-		return false
-	end
-
-	applyUnlockToCharacter(character, saved)
-	return true
-end
-
 -- Mengembalikan pemain dari lintasan ke gerbang StadiumZone (default) atau DormZone.
 function WorldTeleportAdapter:ReturnPlayerToATDC(
 	player: Player,

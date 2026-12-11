@@ -521,33 +521,12 @@ local function finalizeMatchResults(
 			local manualInputCount = match.manualInputCountByUserId[userId] or 0
 			local qualifiesForFullRewards = didFinish and manualInputCount >= 1
 
-			-- 1. Hadiah Cash (Participation + Winner Bonus) — hanya bila finis & partisipasi aktif (>= 1 input manual)
 			local cashEarned = 0
-			if qualifiesForFullRewards and rewardTable ~= nil then
-				local targetCash = rewardTable.placement[rank] or rewardTable.participation
-				if targetCash > 0 then
-					local reason = string.format("Match_%s_%s", eventType, formatRankOrdinal(rank))
-					local cashOk = EconomyService:AddCash(player, targetCash, reason)
-					if cashOk then
-						cashEarned = targetCash
-					end
-				end
-			end
-
-			-- 2. Progres 3 Atribut Khusus Lari x PotentialMultiplier (SRS FR-ATTR-03)
 			local sportGains: SportGainMap = {
 				SprintTechnique = 0,
 				EnduranceRunning = 0,
 				RunningEfficiency = 0,
 			}
-			if qualifiesForFullRewards then
-				local xpOk, appliedGains = AttributeService:ApplyPostMatchRunningXp(player, eventType, rank)
-				if xpOk and appliedGains ~= nil then
-					sportGains = appliedGains
-				end
-			end
-
-			-- 3. Dampak Kondisi Fisik & Uji Peluang Cedera (SRS FR-COND-03) — tetap berlaku meski DNF / AFK
 			local conditionDelta: MatchConditionDelta = {
 				energy = 0,
 				fatigue = 0,
@@ -557,79 +536,101 @@ local function finalizeMatchResults(
 			local newConditionTier: ConditionTier = ConditionService:EvaluateTier(player) or "CukupBaik"
 			local didSustainInjury = false
 			local injuryId: string? = nil
-
-			if not match.conditionAppliedUserSet[userId] then
-				match.conditionAppliedUserSet[userId] = true
-				local condOk, condResult = ConditionService:ApplyPostMatchEffects(player, eventType, didTieUp)
-				if condOk and condResult ~= nil then
-					conditionDelta = {
-						energy = MathUtil.round2(condResult.condition.energy - condResult.conditionBefore.energy),
-						fatigue = MathUtil.round2(condResult.condition.fatigue - condResult.conditionBefore.fatigue),
-						fitness = MathUtil.round2(condResult.condition.fitness - condResult.conditionBefore.fitness),
-						injuryRisk = MathUtil.round2(
-							condResult.condition.injuryRisk - condResult.conditionBefore.injuryRisk
-						),
-					}
-					newConditionTier = condResult.tierAfter
-					didSustainInjury = condResult.didInjure
-					injuryId = condResult.newInjuryId
-				end
-			end
-
-			-- 4. Statistik Karier & Personal Best
 			local isNewPersonalBest = false
 			local personalBestSec: number? = nil
 
-			if qualifiesForFullRewards then
-				PlayerDataService:ModifyProfile(player, function(profile: PlayerProfile)
-					local stats = profile.statsSummary
-					if eventType == "100m" then
-						stats.racesCompleted100m += 1
-						if rank == 1 then
-							stats.wins100m += 1
+			PlayerDataService:RunBatch(player, function()
+				-- 1. Hadiah Cash (Participation + Winner Bonus) — hanya bila finis & partisipasi aktif (>= 1 input manual)
+				if qualifiesForFullRewards and rewardTable ~= nil then
+					local targetCash = rewardTable.placement[rank] or rewardTable.participation
+					if targetCash > 0 then
+						local reason = string.format("Match_%s_%s", eventType, formatRankOrdinal(rank))
+						local cashOk = EconomyService:AddCash(player, targetCash, reason)
+						if cashOk then
+							cashEarned = targetCash
 						end
-						if runner.finishTimeSec ~= nil then
-							if
-								stats.personalBest100mSec == nil
-								or runner.finishTimeSec < stats.personalBest100mSec
-							then
-								stats.personalBest100mSec = runner.finishTimeSec
-								isNewPersonalBest = true
-							end
-						end
-						personalBestSec = stats.personalBest100mSec
-					else
-						stats.racesCompleted400m += 1
-						if rank == 1 then
-							stats.wins400m += 1
-						end
-						if runner.finishTimeSec ~= nil then
-							if
-								stats.personalBest400mSec == nil
-								or runner.finishTimeSec < stats.personalBest400mSec
-							then
-								stats.personalBest400mSec = runner.finishTimeSec
-								isNewPersonalBest = true
-							end
-						end
-						personalBestSec = stats.personalBest400mSec
 					end
-				end)
-			else
-				local existingProfile = PlayerDataService:GetProfile(player)
-				if existingProfile ~= nil then
-					personalBestSec = if eventType == "100m"
-						then existingProfile.statsSummary.personalBest100mSec
-						else existingProfile.statsSummary.personalBest400mSec
 				end
-			end
+
+				-- 2. Progres 3 Atribut Khusus Lari x PotentialMultiplier (SRS FR-ATTR-03)
+				if qualifiesForFullRewards then
+					local xpOk, appliedGains = AttributeService:ApplyPostMatchRunningXp(player, eventType, rank)
+					if xpOk and appliedGains ~= nil then
+						sportGains = appliedGains
+					end
+				end
+
+				-- 3. Dampak Kondisi Fisik & Uji Peluang Cedera (SRS FR-COND-03) — tetap berlaku meski DNF / AFK
+				if not match.conditionAppliedUserSet[userId] then
+					match.conditionAppliedUserSet[userId] = true
+					local condOk, condResult = ConditionService:ApplyPostMatchEffects(player, eventType, didTieUp)
+					if condOk and condResult ~= nil then
+						conditionDelta = {
+							energy = MathUtil.round2(condResult.condition.energy - condResult.conditionBefore.energy),
+							fatigue = MathUtil.round2(condResult.condition.fatigue - condResult.conditionBefore.fatigue),
+							fitness = MathUtil.round2(condResult.condition.fitness - condResult.conditionBefore.fitness),
+							injuryRisk = MathUtil.round2(
+								condResult.condition.injuryRisk - condResult.conditionBefore.injuryRisk
+							),
+						}
+						newConditionTier = condResult.tierAfter
+						didSustainInjury = condResult.didInjure
+						injuryId = condResult.newInjuryId
+					end
+				end
+
+				-- 4. Statistik Karier & Personal Best
+				if qualifiesForFullRewards then
+					PlayerDataService:ModifyProfile(player, function(profile: PlayerProfile)
+						local stats = profile.statsSummary
+						if eventType == "100m" then
+							stats.racesCompleted100m += 1
+							if rank == 1 then
+								stats.wins100m += 1
+							end
+							if runner.finishTimeSec ~= nil then
+								if
+									stats.personalBest100mSec == nil
+									or runner.finishTimeSec < stats.personalBest100mSec
+								then
+									stats.personalBest100mSec = runner.finishTimeSec
+									isNewPersonalBest = true
+								end
+							end
+							personalBestSec = stats.personalBest100mSec
+						else
+							stats.racesCompleted400m += 1
+							if rank == 1 then
+								stats.wins400m += 1
+							end
+							if runner.finishTimeSec ~= nil then
+								if
+									stats.personalBest400mSec == nil
+									or runner.finishTimeSec < stats.personalBest400mSec
+								then
+									stats.personalBest400mSec = runner.finishTimeSec
+									isNewPersonalBest = true
+								end
+							end
+							personalBestSec = stats.personalBest400mSec
+						end
+					end)
+				else
+					local existingProfile = PlayerDataService:GetProfile(player)
+					if existingProfile ~= nil then
+						personalBestSec = if eventType == "100m"
+							then existingProfile.statsSummary.personalBest100mSec
+							else existingProfile.statsSummary.personalBest400mSec
+					end
+				end
+
+				-- Pastikan snapshot profil terbaru tersinkron ke klien setelah seluruh mutasi pasca-lomba selesai
+				PlayerDataService:PushProfileUpdate(player, "Updated")
+			end)
 
 			local updatedProfile = PlayerDataService:GetProfile(player)
 			local newOverallRating = if updatedProfile ~= nil then updatedProfile.career.overallRating else 10
 			local careerStage: CareerStage = if updatedProfile ~= nil then updatedProfile.career.stage else "Amateur"
-
-			-- Pastikan snapshot profil terbaru tersinkron ke klien setelah seluruh mutasi pasca-lomba selesai
-			PlayerDataService:PushProfileUpdate(player, "Updated")
 
 			resultsByUserId[userId] = {
 				rank = rank,

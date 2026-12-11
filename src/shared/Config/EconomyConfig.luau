@@ -1,5 +1,7 @@
 --!strict
 
+local ATDCZoneConfig = require(script.Parent.ATDCZoneConfig)
+
 export type EventRewardTable = {
 	placement: { [number]: number },
 	participation: number,
@@ -31,7 +33,7 @@ local EconomyConfig = table.freeze({
 	TrainingSessionFee = 25,
 	MedicalPaidTreatmentFee = 60,
 	MaxFoodPurchaseQuantity = 20,
-	MaxZoneInteractionDistanceStuds = 14,
+	MaxZoneInteractionDistanceStuds = ATDCZoneConfig.DefaultAnchorMaxDistanceStuds,
 	MatchRewards = MatchRewards,
 })
 

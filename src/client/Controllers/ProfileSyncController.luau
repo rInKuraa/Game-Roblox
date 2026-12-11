@@ -1,13 +1,16 @@
 --!strict
 
+local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
 local Shared = ReplicatedStorage.Shared
 local Remotes = require(Shared.Net.Remotes)
 local NetworkTypes = require(Shared.Types.NetworkTypes)
 local PlayerProfileTypes = require(Shared.Types.PlayerProfileTypes)
+local CleanupUtil = require(Shared.Util.CleanupUtil)
 local MathUtil = require(Shared.Util.MathUtil)
 
+type CleanupScope = CleanupUtil.CleanupScope
 type PlayerProfile = PlayerProfileTypes.PlayerProfile
 type ProfileUpdateKind = NetworkTypes.ProfileUpdateKind
 type ProfileUpdatedPayload = NetworkTypes.ProfileUpdatedPayload
@@ -19,12 +22,21 @@ local DEFAULT_WAIT_TIMEOUT_SEC = 15
 
 local cachedProfile: PlayerProfile? = nil
 local listeners: { ProfileListener } = {}
+local connectionScope: CleanupScope = CleanupUtil.New()
+local pendingAttributeNotify = false
 local isInitialized = false
 local isStarted = false
 local hasLoggedHydration = false
 
+local function notifyListeners(profile: PlayerProfile, kind: ProfileUpdateKind)
+	for _, listener in listeners do
+		task.spawn(listener, profile, kind)
+	end
+end
+
 local function applyProfileUpdate(profile: PlayerProfile, kind: ProfileUpdateKind)
 	cachedProfile = profile
+	pendingAttributeNotify = false
 
 	if kind == "Hydrated" and not hasLoggedHydration then
 		hasLoggedHydration = true
@@ -40,8 +52,43 @@ local function applyProfileUpdate(profile: PlayerProfile, kind: ProfileUpdateKin
 		)
 	end
 
-	for _, listener in listeners do
-		task.spawn(listener, profile, kind)
+	notifyListeners(profile, kind)
+end
+
+local function applyConditionAttributePatch(field: "energy" | "hunger", rawValue: any)
+	local profile = cachedProfile
+	if profile == nil then
+		return
+	end
+	if type(rawValue) ~= "number" or rawValue ~= rawValue or rawValue == math.huge or rawValue == -math.huge then
+		return
+	end
+
+	local nextValue = MathUtil.clampCondition(rawValue)
+	if field == "energy" then
+		if profile.condition.energy == nextValue then
+			return
+		end
+		profile.condition.energy = nextValue
+	else
+		if profile.condition.hunger == nextValue then
+			return
+		end
+		profile.condition.hunger = nextValue
+	end
+
+	if not pendingAttributeNotify then
+		pendingAttributeNotify = true
+		task.defer(function()
+			if not pendingAttributeNotify then
+				return
+			end
+			pendingAttributeNotify = false
+			local currentProfile = cachedProfile
+			if currentProfile ~= nil then
+				notifyListeners(currentProfile, "Updated")
+			end
+		end)
 	end
 end
 
@@ -87,8 +134,10 @@ function ProfileSyncController:Init()
 	end
 	isInitialized = true
 
+	connectionScope:Clean()
+
 	local profileUpdatedEvent = Remotes.GetEvent("ProfileUpdated")
-	profileUpdatedEvent.OnClientEvent:Connect(function(payload: any)
+	connectionScope:Connect(profileUpdatedEvent.OnClientEvent, function(payload: any)
 		if type(payload) ~= "table" or type(payload.profile) ~= "table" then
 			return
 		end
@@ -96,6 +145,16 @@ function ProfileSyncController:Init()
 		local kind: ProfileUpdateKind = if typedPayload.kind == "Hydrated" then "Hydrated" else "Updated"
 		applyProfileUpdate(typedPayload.profile, kind)
 	end)
+
+	local localPlayer = Players.LocalPlayer
+	if localPlayer ~= nil then
+		connectionScope:Connect(localPlayer:GetAttributeChangedSignal("ConditionEnergy"), function()
+			applyConditionAttributePatch("energy", localPlayer:GetAttribute("ConditionEnergy"))
+		end)
+		connectionScope:Connect(localPlayer:GetAttributeChangedSignal("ConditionHunger"), function()
+			applyConditionAttributePatch("hunger", localPlayer:GetAttribute("ConditionHunger"))
+		end)
+	end
 end
 
 function ProfileSyncController:Start()

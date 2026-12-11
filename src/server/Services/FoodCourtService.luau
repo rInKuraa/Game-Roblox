@@ -108,8 +108,27 @@ function FoodCourtService:PurchaseItem(player: Player, itemId: string, quantity:
 		}
 	end
 
-	local spendOk, newCash, spendReason =
-		EconomyService:SpendCash(player, totalCost, buildPurchaseReason(itemDef.id, quantity))
+	local spendOk = false
+	local newCash: number? = nil
+	local spendReason: string? = nil
+	local addOk = false
+	local newQty: number? = nil
+	local addReason: string? = nil
+
+	PlayerDataService:RunBatch(player, function()
+		spendOk, newCash, spendReason =
+			EconomyService:SpendCash(player, totalCost, buildPurchaseReason(itemDef.id, quantity))
+		if not spendOk then
+			return
+		end
+
+		addOk, newQty, addReason = InventoryService:AddItem(player, itemDef.id, quantity)
+		if not addOk then
+			-- Kompensasi refund agar saldo tidak terpotong jika penambahan stok gagal
+			EconomyService:AddCash(player, totalCost, "Refund_Food_" .. itemDef.id)
+		end
+	end)
+
 	if not spendOk then
 		return {
 			ok = false,
@@ -119,10 +138,7 @@ function FoodCourtService:PurchaseItem(player: Player, itemId: string, quantity:
 		}
 	end
 
-	local addOk, newQty, addReason = InventoryService:AddItem(player, itemDef.id, quantity)
 	if not addOk then
-		-- Kompensasi refund agar saldo tidak terpotong jika penambahan stok gagal
-		EconomyService:AddCash(player, totalCost, "Refund_Food_" .. itemDef.id)
 		return {
 			ok = false,
 			reason = addReason or "InventoryError",

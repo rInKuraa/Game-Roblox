@@ -56,6 +56,8 @@ local savingUsers: { [number]: boolean } = {}
 local releasingUsers: { [number]: boolean } = {}
 local lastPlayTimeSyncClock: { [number]: number } = {}
 local nextAutoSaveClock: { [number]: number } = {}
+local batchDepthByUser: { [number]: number } = {}
+local batchDirtyByUser: { [number]: boolean } = {}
 
 local profileLoadedListeners: { ProfileLoadedCallback } = {}
 local profileReleasingListeners: { ProfileReleasingCallback } = {}
@@ -666,11 +668,16 @@ function PlayerDataService:WaitForProfile(player: Player, timeoutSec: number?): 
 end
 
 function PlayerDataService:PushProfileUpdate(player: Player, kind: ProfileUpdateKind?)
-	if player.Parent ~= Players or loadedPlayers[player.UserId] ~= player then
+	local userId = player.UserId
+	if player.Parent ~= Players or loadedPlayers[userId] ~= player then
 		return
 	end
-	local profile = loadedProfiles[player.UserId]
+	local profile = loadedProfiles[userId]
 	if profile == nil then
+		return
+	end
+	if (batchDepthByUser[userId] or 0) > 0 then
+		batchDirtyByUser[userId] = true
 		return
 	end
 
@@ -694,8 +701,50 @@ function PlayerDataService:ModifyProfile(player: Player, mutator: (profile: Play
 	mutator(profile)
 	refreshDerivedCareerFields(profile)
 	trimTransactionLog(profile)
-	self:PushProfileUpdate(player, "Updated")
+	if (batchDepthByUser[userId] or 0) > 0 then
+		batchDirtyByUser[userId] = true
+	else
+		self:PushProfileUpdate(player, "Updated")
+	end
 	return true
+end
+
+function PlayerDataService:ModifyProfileSilent(player: Player, mutator: (profile: PlayerProfile) -> ()): boolean
+	local userId = player.UserId
+	if loadedPlayers[userId] ~= player then
+		return false
+	end
+	local profile = loadedProfiles[userId]
+	if profile == nil then
+		return false
+	end
+
+	mutator(profile)
+	return true
+end
+
+function PlayerDataService:RunBatch(player: Player, callback: () -> ())
+	local userId = player.UserId
+	batchDepthByUser[userId] = (batchDepthByUser[userId] or 0) + 1
+
+	local ok, err = pcall(callback)
+
+	local nextDepth = (batchDepthByUser[userId] or 1) - 1
+	if nextDepth <= 0 then
+		batchDepthByUser[userId] = nil
+		local wasDirty = batchDirtyByUser[userId] == true
+		batchDirtyByUser[userId] = nil
+		if wasDirty and player.Parent ~= nil and loadedProfiles[userId] ~= nil then
+			self:PushProfileUpdate(player, "Updated")
+		end
+	else
+		batchDepthByUser[userId] = nextDepth
+	end
+
+	if not ok then
+		warn(string.format("[PlayerDataService] Error pada RunBatch userId=%d: %s", userId, tostring(err)))
+		error(tostring(err), 0)
+	end
 end
 
 function PlayerDataService:SaveNow(player: Player): boolean
@@ -761,6 +810,8 @@ local function releaseAndSavePlayer(userId: number, playerOpt: Player?)
 		loadedPlayers[userId] = nil
 		lastPlayTimeSyncClock[userId] = nil
 		nextAutoSaveClock[userId] = nil
+		batchDepthByUser[userId] = nil
+		batchDirtyByUser[userId] = nil
 	end
 
 	releasingUsers[userId] = nil
@@ -899,6 +950,10 @@ local function handlePlayerRemoving(player: Player)
 
 	Remotes.ClearPlayerRateLimits(userId)
 	releaseAndSavePlayer(userId, player)
+	if loadedPlayers[userId] == nil then
+		batchDepthByUser[userId] = nil
+		batchDirtyByUser[userId] = nil
+	end
 end
 
 local function handleBindToClose()

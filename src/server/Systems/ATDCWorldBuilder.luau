@@ -21,6 +21,8 @@ type PartOptions = {
 	material: Enum.Material?,
 	transparency: number?,
 	canCollide: boolean?,
+	canTouch: boolean?,
+	canQuery: boolean?,
 }
 
 type AnchorSpec = {
@@ -102,6 +104,12 @@ local function makePart(
 		end
 		if options.canCollide ~= nil then
 			part.CanCollide = options.canCollide
+		end
+		if options.canTouch ~= nil then
+			part.CanTouch = options.canTouch
+		end
+		if options.canQuery ~= nil then
+			part.CanQuery = options.canQuery
 		end
 	end
 	part.Size = size
@@ -954,6 +962,12 @@ local function buildTrack(parent: Folder)
 		)
 	end
 
+	local trackMarkingOptions: PartOptions = table.freeze({
+		canCollide = false,
+		canTouch = false,
+		canQuery = false,
+	})
+
 	-- Garis jalur pada sektor lurus (k = 0 dan k = laneCount adalah tepi dalam/luar)
 	for k = 0, laneCount do
 		local radius = innerRadius + k * laneWidth
@@ -965,7 +979,7 @@ local function buildTrack(parent: Folder)
 				Vector3.new(halfStraight * 2, 0.06, thickness),
 				CFrame.new(center.X, markingCenterY, center.Z + side * radius),
 				Palette.White,
-				nil
+				trackMarkingOptions
 			)
 		end
 	end
@@ -1010,7 +1024,7 @@ local function buildTrack(parent: Folder)
 					Vector3.new(thickness, 0.06, 2 * radius * math.tan(deltaAngle / 2) * 1.02 + 0.05),
 					CFrame.fromMatrix(linePosition, radial, Vector3.yAxis),
 					Palette.White,
-					nil
+					trackMarkingOptions
 				)
 			end
 		end
@@ -1024,7 +1038,7 @@ local function buildTrack(parent: Folder)
 			Vector3.new(1.2, 0.06, bandWidth),
 			CFrame.new(center.X + side * halfStraight, markingCenterY + 0.002, center.Z - straightOffset),
 			Palette.White,
-			nil
+			trackMarkingOptions
 		)
 	end
 
@@ -1039,7 +1053,7 @@ local function buildTrack(parent: Folder)
 			Vector3.new(laneWidth * 0.86, 0.06, 0.85),
 			markCFrame,
 			Color3.fromRGB(250, 204, 21),
-			nil
+			trackMarkingOptions
 		)
 	end
 

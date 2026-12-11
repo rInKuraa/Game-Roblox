@@ -1,5 +1,7 @@
 --!strict
 
+local ATDCZoneConfig = require(script.Parent.ATDCZoneConfig)
+local EconomyConfig = require(script.Parent.EconomyConfig)
 local PlayerProfileTypes = require(script.Parent.Parent.Types.PlayerProfileTypes)
 
 type MainAttributeId = PlayerProfileTypes.MainAttributeId
@@ -145,13 +147,13 @@ local CoreDrillByAttribute: { [string]: string } = table.freeze({
 })
 
 local TrainingConfig = table.freeze({
-	SessionFeeCash = 25,
+	SessionFeeCash = EconomyConfig.TrainingSessionFee,
 	EnergyCost = 12,
 	FatigueCost = 10,
 	FitnessGain = 0.5,
 	BaseGain = 0.35,
 	DefaultFacilityMod = 1.0,
-	MaxStationDistanceStuds = 14,
+	MaxStationDistanceStuds = ATDCZoneConfig.DefaultAnchorMaxDistanceStuds,
 	MinRawScore = 0,
 	MaxRawScore = 1000,
 	ScoreNormBase = 0.50,

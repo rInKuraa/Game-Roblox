@@ -1,5 +1,9 @@
 --!strict
 
+local ATDCZoneConfig = require(script.Parent.ATDCZoneConfig)
+local EconomyConfig = require(script.Parent.EconomyConfig)
+local TimeConfig = require(script.Parent.TimeConfig)
+
 export type ConditionTierConfig = {
 	conditionMod: number,
 	startRaceStaminaRatio: number,
@@ -105,10 +109,10 @@ local RecoveryActions: {
 			fatigueDelta = -30,
 			injuryRiskDelta = 0,
 			fitnessDelta = 0,
-			clockAdvanceSec = 21600,
+			clockAdvanceSec = TimeConfig.DormRestAdvanceSec,
 			clearInjury = false,
 			resetInjuryRisk = false,
-			maxInteractionDistanceStuds = 14,
+			maxInteractionDistanceStuds = ATDCZoneConfig.DefaultAnchorMaxDistanceStuds,
 			cooldownSec = 60,
 			energyBelowThreshold = 95,
 			fatigueAboveThreshold = 5,
@@ -124,7 +128,7 @@ local RecoveryActions: {
 			clockAdvanceSec = 0,
 			clearInjury = false,
 			resetInjuryRisk = false,
-			maxInteractionDistanceStuds = 14,
+			maxInteractionDistanceStuds = ATDCZoneConfig.DefaultAnchorMaxDistanceStuds,
 			cooldownSec = 45,
 			energyBelowThreshold = nil,
 			fatigueAboveThreshold = 5,
@@ -132,7 +136,7 @@ local RecoveryActions: {
 		}),
 		MedicalPaid = table.freeze({
 			durationSec = 2,
-			costCash = 60,
+			costCash = EconomyConfig.MedicalPaidTreatmentFee,
 			energyDelta = 0,
 			fatigueDelta = -15,
 			injuryRiskDelta = 0,
@@ -140,7 +144,7 @@ local RecoveryActions: {
 			clockAdvanceSec = 0,
 			clearInjury = true,
 			resetInjuryRisk = true,
-			maxInteractionDistanceStuds = 14,
+			maxInteractionDistanceStuds = ATDCZoneConfig.DefaultAnchorMaxDistanceStuds,
 			cooldownSec = 0,
 			energyBelowThreshold = nil,
 			fatigueAboveThreshold = nil,
@@ -156,7 +160,7 @@ local RecoveryActions: {
 			clockAdvanceSec = 0,
 			clearInjury = true,
 			resetInjuryRisk = true,
-			maxInteractionDistanceStuds = 14,
+			maxInteractionDistanceStuds = ATDCZoneConfig.DefaultAnchorMaxDistanceStuds,
 			cooldownSec = 0,
 			energyBelowThreshold = nil,
 			fatigueAboveThreshold = nil,

@@ -17,7 +17,6 @@ local MathUtil = require(Shared.Util.MathUtil)
 local PlayerDataService = require(script.Parent.PlayerDataService)
 
 type CareerStage = PlayerProfileTypes.CareerStage
-type ConditionSnapshot = PlayerProfileTypes.ConditionSnapshot
 type MainAttributeId = PlayerProfileTypes.MainAttributeId
 type MainAttributes = PlayerProfileTypes.MainAttributes
 type PlayerProfile = PlayerProfileTypes.PlayerProfile
@@ -25,16 +24,6 @@ type RunningAttributeId = PlayerProfileTypes.RunningAttributeId
 type RunningSportAttributes = PlayerProfileTypes.RunningSportAttributes
 type EventType = RunningMatchTypes.EventType
 type SportGainMap = NetworkTypes.SportGainMap
-
-export type TrainingGainResult = {
-	attributeId: MainAttributeId,
-	tier: string,
-	statGain: number,
-	newValue: number,
-	streakUsed: number,
-	overallRating: number,
-	careerStage: CareerStage,
-}
 
 local VALID_MAIN_ATTRIBUTES: { [string]: boolean } = table.freeze({
 	Strength = true,
@@ -271,64 +260,6 @@ function AttributeService:AddRunningAttribute(
 	end
 
 	return true, appliedGain, newValue, nil
-end
-
--- Menerapkan hasil sesi latihan (SRS FR-TRN-03): StatGain + DiminishingFactor harian + counter sesi.
-function AttributeService:ApplyTrainingGain(
-	player: Player,
-	attributeId: MainAttributeId,
-	rawScore: number,
-	conditionOverride: ConditionSnapshot?,
-	facilityMod: number?
-): (boolean, TrainingGainResult?, string?)
-	if not self:IsValidMainAttribute(attributeId) then
-		return false, nil, "InvalidAttribute"
-	end
-	if not isFiniteNumber(rawScore) then
-		return false, nil, "InvalidScore"
-	end
-
-	local result: TrainingGainResult? = nil
-
-	local ok = PlayerDataService:ModifyProfile(player, function(profile: PlayerProfile)
-		local streakUsed = profile.trainingTracker.dailyStreakByAttr[attributeId] or 0
-		local condition = conditionOverride or profile.condition
-		local tier = FormulaPreviewUtil.resolveTrainingPerformanceTier(rawScore)
-		local gain = FormulaPreviewUtil.previewTrainingStatGain(rawScore, condition, streakUsed, facilityMod)
-
-		local oldValue = profile.attributes[attributeId]
-		local newValue = MathUtil.clampAttribute(oldValue + gain)
-		local appliedGain = MathUtil.round2(newValue - oldValue)
-
-		profile.attributes[attributeId] = newValue
-		profile.trainingTracker.dailyStreakByAttr[attributeId] = streakUsed + 1
-		profile.statsSummary.totalTrainingSessions += 1
-
-		local nextRating =
-			FormulaPreviewUtil.computeOverallRating(profile.attributes, profile.sportAttributes.Athletics_Running)
-		local nextStage = FormulaPreviewUtil.resolveCareerStage(nextRating)
-
-		result = {
-			attributeId = attributeId,
-			tier = tier.name,
-			statGain = appliedGain,
-			newValue = newValue,
-			streakUsed = streakUsed,
-			overallRating = nextRating,
-			careerStage = nextStage,
-		}
-	end)
-
-	if not ok or result == nil then
-		return false, nil, "ProfileNotReady"
-	end
-
-	local updatedProfile = PlayerDataService:GetProfile(player)
-	if updatedProfile ~= nil then
-		syncCareerAttributes(player, updatedProfile)
-	end
-
-	return true, result, nil
 end
 
 -- Distribusi XP 3 Atribut Khusus Lari pasca-lomba dikalikan AthleticPotential (SRS FR-ATTR-03).

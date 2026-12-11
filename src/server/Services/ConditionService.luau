@@ -123,6 +123,8 @@ local function syncConditionAttribute(player: Player, condition: ConditionSnapsh
 	end
 	local tier = FormulaPreviewUtil.evaluateConditionTier(condition)
 	player:SetAttribute("ConditionTier", tier)
+	player:SetAttribute("ConditionEnergy", condition.energy)
+	player:SetAttribute("ConditionHunger", condition.hunger)
 end
 
 local function clearRecoveryAttributes(player: Player)
@@ -208,39 +210,42 @@ local function completeRecoverySession(session: ActiveRecoverySession)
 	end
 
 	local updatedCondition: ConditionSnapshot? = nil
-	local ok = PlayerDataService:ModifyProfile(player, function(profile: PlayerProfile)
-		local cond = profile.condition
-		if actionConfig.energyDelta ~= 0 then
-			cond.energy = MathUtil.clampCondition(cond.energy + actionConfig.energyDelta)
-		end
-		if actionConfig.fatigueDelta ~= 0 then
-			cond.fatigue = MathUtil.clampCondition(cond.fatigue + actionConfig.fatigueDelta)
-		end
-		if actionConfig.injuryRiskDelta ~= 0 then
-			cond.injuryRisk = MathUtil.clampCondition(cond.injuryRisk + actionConfig.injuryRiskDelta)
-		end
-		if actionConfig.fitnessDelta ~= 0 then
-			cond.fitness = MathUtil.clampCondition(cond.fitness + actionConfig.fitnessDelta)
-		end
-		if actionConfig.clearInjury then
-			cond.activeInjury = nil
-		end
-		if actionConfig.resetInjuryRisk then
-			cond.injuryRisk = 0
-		end
+	local ok = false
+	PlayerDataService:RunBatch(player, function()
+		ok = PlayerDataService:ModifyProfile(player, function(profile: PlayerProfile)
+			local cond = profile.condition
+			if actionConfig.energyDelta ~= 0 then
+				cond.energy = MathUtil.clampCondition(cond.energy + actionConfig.energyDelta)
+			end
+			if actionConfig.fatigueDelta ~= 0 then
+				cond.fatigue = MathUtil.clampCondition(cond.fatigue + actionConfig.fatigueDelta)
+			end
+			if actionConfig.injuryRiskDelta ~= 0 then
+				cond.injuryRisk = MathUtil.clampCondition(cond.injuryRisk + actionConfig.injuryRiskDelta)
+			end
+			if actionConfig.fitnessDelta ~= 0 then
+				cond.fitness = MathUtil.clampCondition(cond.fitness + actionConfig.fitnessDelta)
+			end
+			if actionConfig.clearInjury then
+				cond.activeInjury = nil
+			end
+			if actionConfig.resetInjuryRisk then
+				cond.injuryRisk = 0
+			end
 
-		if actionType == "DormRest" then
-			profile.phase2Hooks.disciplineMetrics.sleepSessionsCount += 1
-		else
-			profile.phase2Hooks.disciplineMetrics.recoverySessionsCount += 1
-		end
+			if actionType == "DormRest" then
+				profile.phase2Hooks.disciplineMetrics.sleepSessionsCount += 1
+			else
+				profile.phase2Hooks.disciplineMetrics.recoverySessionsCount += 1
+			end
 
-		updatedCondition = cloneCondition(cond)
+			updatedCondition = cloneCondition(cond)
+		end)
+
+		if ok and actionConfig.clockAdvanceSec > 0 then
+			CharacterClockService:AdvanceClock(player, actionConfig.clockAdvanceSec, "Recovery_" .. actionType)
+		end
 	end)
-
-	if ok and actionConfig.clockAdvanceSec > 0 then
-		CharacterClockService:AdvanceClock(player, actionConfig.clockAdvanceSec, "Recovery_" .. actionType)
-	end
 
 	if ok and actionConfig.cooldownSec > 0 then
 		recordRecoveryCooldown(player, actionType, actionConfig.cooldownSec)
@@ -373,16 +378,22 @@ local function stepPassiveDecay(dt: number)
 					end
 
 					if nextEnergy ~= oldEnergy or nextHunger ~= oldHunger then
-						local updatedCondition: ConditionSnapshot? = nil
-						PlayerDataService:ModifyProfile(player, function(targetProfile: PlayerProfile)
-							targetProfile.condition.energy =
-								MathUtil.clampCondition(targetProfile.condition.energy - energyStep)
-							targetProfile.condition.hunger =
-								MathUtil.clampCondition(targetProfile.condition.hunger - hungerStep)
-							updatedCondition = cloneCondition(targetProfile.condition)
+						local tierBefore: ConditionTier = "CukupBaik"
+						local tierAfter: ConditionTier = "CukupBaik"
+						local mutatedCondition: ConditionSnapshot? = nil
+						local ok = PlayerDataService:ModifyProfileSilent(player, function(targetProfile: PlayerProfile)
+							local cond = targetProfile.condition
+							tierBefore = FormulaPreviewUtil.evaluateConditionTier(cond)
+							cond.energy = MathUtil.clampCondition(cond.energy - energyStep)
+							cond.hunger = MathUtil.clampCondition(cond.hunger - hungerStep)
+							tierAfter = FormulaPreviewUtil.evaluateConditionTier(cond)
+							mutatedCondition = cond
 						end)
-						if updatedCondition ~= nil then
-							syncConditionAttribute(player, updatedCondition)
+						if ok and mutatedCondition ~= nil then
+							syncConditionAttribute(player, mutatedCondition)
+							if tierAfter ~= tierBefore then
+								PlayerDataService:PushProfileUpdate(player, "Updated")
+							end
 						end
 					end
 				end
@@ -447,20 +458,6 @@ function ConditionService:IsInjured(player: Player): boolean
 		return false
 	end
 	return profile.condition.activeInjury ~= nil
-end
-
-function ConditionService:CanTrain(player: Player): (boolean, string?)
-	local profile = PlayerDataService:GetProfile(player)
-	if profile == nil then
-		return false, "ProfileNotReady"
-	end
-	if profile.condition.activeInjury ~= nil then
-		return false, "Injured"
-	end
-	if profile.condition.energy < TrainingConfig.EnergyCost then
-		return false, "InsufficientEnergy"
-	end
-	return true, nil
 end
 
 function ConditionService:CanJoinRace(player: Player): (boolean, string?)
