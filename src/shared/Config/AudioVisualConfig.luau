@@ -1,10 +1,9 @@
 --!strict
 
 -- Konfigurasi terpusat Audio & Visual Polish (Milestone 8.3).
--- Seluruh field `soundId` disiapkan sebagai placeholder kosong ("") agar mudah diisi
--- dengan ID audio Creator Store (`rbxassetid://...`) kapan saja tanpa mengubah kode controller.
--- Selama `soundId` kosong, `FeedbackController` memutar `fallbackSoundId` lokal bawaan engine
--- (`rbxasset://sounds/...`) sehingga nol error asset di Output Console pada PC maupun Mobile.
+-- Seluruh 21 `soundId` telah diisi dengan ID audio Roblox Creator Store (`rbxassetid://...`).
+-- `fallbackSoundId` lokal bawaan engine (`rbxasset://sounds/...`) tetap dipertahankan oleh
+-- `FeedbackController` sebagai pengaman apabila terjadi kegagalan muat aset di PC maupun Mobile.
 
 export type SoundCategory = "Race" | "Training" | "ATDC" | "UI"
 
@@ -71,7 +70,7 @@ local Cues: { [SoundCueId]: SoundCueConfig } = table.freeze({
 	-- Audio Inti Lomba (100m & 400m)
 	-- =========================================================================
 	RaceOnYourMarks = table.freeze({
-		soundId = "",
+		soundId = "rbxassetid://117751546358455",
 		fallbackSoundId = SOUND_UI_TONE,
 		volume = 0.55,
 		playbackSpeed = 1.00,
@@ -83,7 +82,7 @@ local Cues: { [SoundCueId]: SoundCueConfig } = table.freeze({
 		description = "Nada aba-aba rendah 'On Your Marks'",
 	}),
 	RaceSet = table.freeze({
-		soundId = "",
+		soundId = "rbxassetid://140006631574809",
 		fallbackSoundId = SOUND_UI_TONE,
 		volume = 0.62,
 		playbackSpeed = 1.00,
@@ -95,7 +94,7 @@ local Cues: { [SoundCueId]: SoundCueConfig } = table.freeze({
 		description = "Nada aba-aba tegang 'Set'",
 	}),
 	RaceStartGun = table.freeze({
-		soundId = "",
+		soundId = "rbxassetid://92967624763578",
 		fallbackSoundId = SOUND_IMPACT_CRACK,
 		volume = 0.80,
 		playbackSpeed = 1.00,
@@ -108,7 +107,7 @@ local Cues: { [SoundCueId]: SoundCueConfig } = table.freeze({
 		description = "Suara Pistol Start ('Bang!')",
 	}),
 	RacePerfectStart = table.freeze({
-		soundId = "",
+		soundId = "rbxassetid://77835690438913",
 		fallbackSoundId = SOUND_UI_TONE,
 		volume = 0.65,
 		playbackSpeed = 1.00,
@@ -124,7 +123,7 @@ local Cues: { [SoundCueId]: SoundCueConfig } = table.freeze({
 		description = "Efek bunyi Perfect Start",
 	}),
 	RaceFalseStart = table.freeze({
-		soundId = "",
+		soundId = "rbxassetid://80691048332613",
 		fallbackSoundId = SOUND_THUMP,
 		volume = 0.68,
 		playbackSpeed = 1.00,
@@ -140,7 +139,7 @@ local Cues: { [SoundCueId]: SoundCueConfig } = table.freeze({
 		description = "Buzzer singkat peringatan False Start",
 	}),
 	RaceSlingshotSurge = table.freeze({
-		soundId = "",
+		soundId = "rbxassetid://76622214215460",
 		fallbackSoundId = SOUND_WHOOSH,
 		volume = 0.68,
 		playbackSpeed = 1.00,
@@ -156,7 +155,7 @@ local Cues: { [SoundCueId]: SoundCueConfig } = table.freeze({
 		description = "Whoosh akselerasi SlingshotSurge",
 	}),
 	RaceOverStride = table.freeze({
-		soundId = "",
+		soundId = "rbxassetid://9113480915",
 		fallbackSoundId = SOUND_THUMP,
 		volume = 0.48,
 		playbackSpeed = 1.00,
@@ -168,7 +167,7 @@ local Cues: { [SoundCueId]: SoundCueConfig } = table.freeze({
 		description = "Peringatan ringan Over-Stride",
 	}),
 	RaceTieUpWarning = table.freeze({
-		soundId = "",
+		soundId = "rbxassetid://139481207162657",
 		fallbackSoundId = SOUND_THUMP,
 		volume = 0.65,
 		playbackSpeed = 1.00,
@@ -184,7 +183,7 @@ local Cues: { [SoundCueId]: SoundCueConfig } = table.freeze({
 		description = "Peringatan detak/alarm rendah saat masuk Tie-Up",
 	}),
 	RaceTieUpPulse = table.freeze({
-		soundId = "",
+		soundId = "rbxassetid://135454814111440",
 		fallbackSoundId = SOUND_THUMP,
 		volume = 0.42,
 		playbackSpeed = 1.00,
@@ -196,7 +195,7 @@ local Cues: { [SoundCueId]: SoundCueConfig } = table.freeze({
 		description = "Denyut detak rendah berulang selama status Tie-Up aktif",
 	}),
 	RaceTieUpRecovered = table.freeze({
-		soundId = "",
+		soundId = "rbxassetid://99904459320636",
 		fallbackSoundId = SOUND_UI_TONE,
 		volume = 0.55,
 		playbackSpeed = 1.00,
@@ -212,7 +211,7 @@ local Cues: { [SoundCueId]: SoundCueConfig } = table.freeze({
 		description = "Nada lega saat LacticStrain pulih (< 65)",
 	}),
 	RaceChestLean = table.freeze({
-		soundId = "",
+		soundId = "rbxassetid://88695510842337",
 		fallbackSoundId = SOUND_SWISH,
 		volume = 0.60,
 		playbackSpeed = 1.00,
@@ -224,7 +223,7 @@ local Cues: { [SoundCueId]: SoundCueConfig } = table.freeze({
 		description = "Efek dorongan dada Chest Lean menjelang garis finis",
 	}),
 	RaceFinishLine = table.freeze({
-		soundId = "",
+		soundId = "rbxassetid://74371385518278",
 		fallbackSoundId = SOUND_UI_TONE,
 		volume = 0.72,
 		playbackSpeed = 1.00,
@@ -241,7 +240,7 @@ local Cues: { [SoundCueId]: SoundCueConfig } = table.freeze({
 		description = "Bel / sorakan ringan saat pelari lokal melintasi garis finis",
 	}),
 	RaceNewPersonalBest = table.freeze({
-		soundId = "",
+		soundId = "rbxassetid://120111045036748",
 		fallbackSoundId = SOUND_UI_TONE,
 		volume = 0.75,
 		playbackSpeed = 1.00,
@@ -263,7 +262,7 @@ local Cues: { [SoundCueId]: SoundCueConfig } = table.freeze({
 	-- Audio Inti Latihan (5 Core Mini-Games)
 	-- =========================================================================
 	TrainingPerfect = table.freeze({
-		soundId = "",
+		soundId = "rbxassetid://103053529094348",
 		fallbackSoundId = SOUND_UI_TONE,
 		volume = 0.55,
 		playbackSpeed = 1.00,
@@ -275,7 +274,7 @@ local Cues: { [SoundCueId]: SoundCueConfig } = table.freeze({
 		description = "Ketukan Perfect / Excellent pada 5 Core Mini-Games",
 	}),
 	TrainingGood = table.freeze({
-		soundId = "",
+		soundId = "rbxassetid://9113316991",
 		fallbackSoundId = SOUND_UI_TONE,
 		volume = 0.48,
 		playbackSpeed = 1.00,
@@ -287,7 +286,7 @@ local Cues: { [SoundCueId]: SoundCueConfig } = table.freeze({
 		description = "Ketukan Good / Hit pada 5 Core Mini-Games",
 	}),
 	TrainingMiss = table.freeze({
-		soundId = "",
+		soundId = "rbxassetid://131676557250221",
 		fallbackSoundId = SOUND_THUMP,
 		volume = 0.50,
 		playbackSpeed = 1.00,
@@ -299,7 +298,7 @@ local Cues: { [SoundCueId]: SoundCueConfig } = table.freeze({
 		description = "Ketukan Miss / Slip / Salah Arah pada 5 Core Mini-Games",
 	}),
 	TrainingComplete = table.freeze({
-		soundId = "",
+		soundId = "rbxassetid://76947328391909",
 		fallbackSoundId = SOUND_UI_TONE,
 		volume = 0.62,
 		playbackSpeed = 1.00,
@@ -319,7 +318,7 @@ local Cues: { [SoundCueId]: SoundCueConfig } = table.freeze({
 	-- Audio Inti ATDC (Transaksi Cash, Konsumsi, Pemulihan)
 	-- =========================================================================
 	CashTransaction = table.freeze({
-		soundId = "",
+		soundId = "rbxassetid://124023987522914",
 		fallbackSoundId = SOUND_UI_TONE,
 		volume = 0.60,
 		playbackSpeed = 1.00,
@@ -335,7 +334,7 @@ local Cues: { [SoundCueId]: SoundCueConfig } = table.freeze({
 		description = "Suara transaksi Cash (FoodCourt pembelian & hadiah lomba)",
 	}),
 	FoodConsume = table.freeze({
-		soundId = "",
+		soundId = "rbxassetid://81648350006605",
 		fallbackSoundId = SOUND_SPLASH,
 		volume = 0.46,
 		playbackSpeed = 1.00,
@@ -347,7 +346,7 @@ local Cues: { [SoundCueId]: SoundCueConfig } = table.freeze({
 		description = "Suara konsumsi makanan/minuman dari Inventory",
 	}),
 	RecoveryComplete = table.freeze({
-		soundId = "",
+		soundId = "rbxassetid://116368587548012",
 		fallbackSoundId = SOUND_UI_TONE,
 		volume = 0.60,
 		playbackSpeed = 1.00,
@@ -364,7 +363,7 @@ local Cues: { [SoundCueId]: SoundCueConfig } = table.freeze({
 		description = "Suara selesai pemulihan (DormRest / GymRecovery / MedicalZone)",
 	}),
 	ModeSwitch = table.freeze({
-		soundId = "",
+		soundId = "rbxassetid://17582213219",
 		fallbackSoundId = SOUND_UI_TONE,
 		volume = 0.30,
 		playbackSpeed = 1.00,
